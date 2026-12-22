@@ -35,6 +35,39 @@ export const PATRONES_EN: [RegExp, Reemplazo][] = [
   ],
   [/^No se pudo abrir la carpeta: (.*)$/s, "Couldn't open the folder: $1"],
 
+  // ---------------------------------------------------------------- core/splits.py y core/dca_pendientes.py
+  [
+    /^(\S+) tuvo un split \((.*)\): tus operaciones anteriores se pasaron a nominales de hoy\.$/s,
+    (_tr, tk, d) => `${tk} had a split (${d.replace(/ el /g, " on ")}): your earlier trades were converted to today's share count.`,
+  ],
+  [
+    /^(\S+): tu carga manual de (\S+) nominales es la misma cantidad que agrego el split y no se cuenta dos veces\. Podes borrarla en Configuracion\.$/s,
+    "$1: your manual entry of $2 shares is the same amount the split added, so it isn't counted twice. You can delete it in Settings.",
+  ],
+  [/^No se pudieron consultar los splits en Yahoo Finance; se usa la ultima copia guardada\.$/, "Couldn't check splits on Yahoo Finance; using the last saved copy."],
+  [
+    /^No se pudieron consultar los splits en Yahoo Finance; si un activo tuvo un split, su cantidad y su ganancia pueden estar mal\.$/,
+    "Couldn't check splits on Yahoo Finance; if an asset had a split, its quantity and gain may be wrong.",
+  ],
+  [/^No se pudieron leer los pendientes del DCA: (.*)$/s, "Couldn't read the DCA carry-over: $1"],
+  [/^No se pudieron guardar los pendientes del DCA: (.*)$/s, "Couldn't save the DCA carry-over: $1"],
+
+  // ---------------------------------------------------------------- core/smart_dca.py y core/backtest_dca.py
+  [/^Sin velas USD disponibles para (.*?): se usa multiplicador neutro \(1\.0x\)\.$/s, "No USD price history for $1: using a neutral multiplier (1.0x)."],
+  [/^(\S+) \((.*?)\) tiene solo (\d+) velas USD: indicadores parciales\.$/s, "$1 ($2) has only $3 days of USD prices: partial indicators."],
+  [/^Tope Anti-Drift activo \(>\+(.*?) pp\): se limito a 1\.0x el multiplicador de (.*)\.$/s, "Anti-Drift cap active (>+$1 pp): the multiplier was limited to 1.0x for $2."],
+  [/^Sin velas USD para (.*?): el backtest renormaliza los pesos entre el resto de los activos\.$/s, "No USD price history for $1: the backtest spreads the weights over the other assets."],
+  [
+    /^En fechas tempranas aun no cotizaban (.*?): para esos aportes los pesos se renormalizaron sobre los activos ya listados\.$/s,
+    "On early dates $1 weren't listed yet: for those contributions the weights were spread over the assets already listed.",
+  ],
+  [/^No hay movimientos registrados para simular\.$/, "There are no transactions to simulate."],
+  [/^No hay operaciones de compra o venta en el historial\.$/, "There are no buys or sells in your history."],
+  [/^No hay compras netas positivas para simular\.$/, "There are no net purchases to simulate."],
+  [/^Hace falta el dolar CCL historico para convertir tus aportes a USD\.$/, "The historical CCL dollar is needed to convert your contributions to USD."],
+  [/^Hace falta el dolar CCL para ingresar el aporte en USD\.$/, "The CCL dollar is needed to enter the contribution in USD."],
+  [/^No hay activos con % Objetivo > 0 para calcular Smart DCA\.$/, "There are no assets with a target above 0% to calculate the Smart DCA."],
+
   // ---------------------------------------------------------------- core/historical_curve.py
   [
     /^Se corrigieron picos aislados de un dia en los precios de yfinance \(saltos de mas de (\d+)% que se revierten al dia siguiente, tipicos errores de datos\): (.*)\.$/s,

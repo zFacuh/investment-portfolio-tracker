@@ -51,6 +51,30 @@ TOLERANCIA_PCT = 0.01
 # que fuente de datos se arma en construir_config_desde_editor. v10.2: solo
 # CEDEAR/yfinance (se elimino Cripto/Binance; BTC se sigue via el CEDEAR IBIT).
 TIPOS_ACTIVO = ["CEDEAR"]
+MODOS_DCA = ["core_fijo", "smart_tilt"]
+
+SMART_DCA_DEFAULTS: Dict[str, Any] = {
+    "rsi_periodo": 14,
+    "dd_ventana": 60,
+    "dd_min_periods": 10,
+    "div_lb_left": 5,
+    "div_lb_right": 5,
+    "div_ventana_dias": 10,
+    "usar_divergencia": True,
+    "anti_drift_activo": False,
+    "anti_drift_umbral_pp": 5.0,
+    "umbral_rsi_ganga": 35.0,
+    "umbral_dd_ganga": -18.0,
+    "mult_ganga": 2.0,
+    "umbral_rsi_descuento": 45.0,
+    "umbral_dd_descuento": -10.0,
+    "mult_descuento": 1.4,
+    "umbral_rsi_euforia": 70.0,
+    "mult_euforia": 0.4,
+    "umbral_rsi_caliente": 60.0,
+    "mult_caliente": 0.7,
+    "mult_neutral": 1.0,
+}
 
 # Benchmarks DEFAULT para la comparacion de la Equity Curve (ver
 # core/historical_curve.py, "CUARTA serie OPCIONAL, multiple") si no se
@@ -174,6 +198,32 @@ def validate_config(config: Dict[str, Any]) -> None:
                 f"El activo '{ticker}' tiene fuente_datos='{fuente}' invalida. "
                 f"Debe ser 'yfinance'."
             )
+
+        modo_dca = datos.get("modo_dca")
+        if modo_dca is not None and modo_dca not in MODOS_DCA:
+            raise ConfigError(
+                f"El activo '{ticker}' tiene modo_dca='{modo_dca}' invalido. "
+                f"Debe ser uno de: {', '.join(MODOS_DCA)}."
+            )
+
+    smart_cfg = (config.get("meta") or {}).get("smart_dca")
+    if smart_cfg is not None:
+        if not isinstance(smart_cfg, dict):
+            raise ConfigError("'meta.smart_dca' debe ser un objeto JSON.")
+        merged = {**SMART_DCA_DEFAULTS, **smart_cfg}
+        if int(merged["rsi_periodo"]) < 2:
+            raise ConfigError("'smart_dca.rsi_periodo' debe ser >= 2.")
+        if int(merged["dd_ventana"]) < 10:
+            raise ConfigError("'smart_dca.dd_ventana' debe ser >= 10.")
+        if int(merged["dd_min_periods"]) < 2:
+            raise ConfigError("'smart_dca.dd_min_periods' debe ser >= 2.")
+        if int(merged["div_lb_left"]) < 1 or int(merged["div_lb_right"]) < 1 or int(merged["div_ventana_dias"]) < 1:
+            raise ConfigError("Los parametros de lookback/ventana de divergencia deben ser >= 1.")
+        if float(merged["anti_drift_umbral_pp"]) < 0:
+            raise ConfigError("'smart_dca.anti_drift_umbral_pp' no puede ser negativo.")
+        for k_mult in ("mult_ganga", "mult_descuento", "mult_euforia", "mult_caliente", "mult_neutral"):
+            if float(merged[k_mult]) <= 0:
+                raise ConfigError(f"'smart_dca.{k_mult}' debe ser > 0.")
 
     for nombre_categoria in categorias:
         activos_de_categoria = [
@@ -317,6 +367,16 @@ def validar_dataframes_editor(
                     f"activo en esta tabla -- no puede ser ambas cosas a la vez."
                 )
 
+    if "Modo DCA" in df_activos.columns:
+        for _, fila in df_activos.iterrows():
+            ticker = str(fila.get("Ticker", "")).strip().upper() or "(sin ticker)"
+            modo = str(fila.get("Modo DCA", "") or "").strip()
+            if modo and modo not in MODOS_DCA:
+                errores.append(
+                    f"El activo '{ticker}' tiene Modo DCA invalido ('{modo}'). "
+                    f"Debe ser uno de: {', '.join(MODOS_DCA)}."
+                )
+
     # --- Activos: dentro de cada categoria, los % suman 100% ---
     if "Categoria" in df_activos.columns and "% Objetivo en Categoria" in df_activos.columns:
         tmp = df_activos.copy()
@@ -344,6 +404,7 @@ def construir_config_desde_editor(
     df_categorias: pd.DataFrame,
     df_activos: pd.DataFrame,
     meta_original: Optional[Dict[str, Any]] = None,
+    smart_dca: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Transforma las grillas ya validadas (ver validar_dataframes_editor) a
@@ -395,11 +456,21 @@ def construir_config_desde_editor(
         if alias_ticker:
             nuevo_activo["alias_ticker"] = alias_ticker
 
+        modo_dca = str(fila.get("Modo DCA", "") or "").strip()
+        if modo_dca in MODOS_DCA:
+            nuevo_activo["modo_dca"] = modo_dca
+
+        subyacente = str(fila.get("Subyacente USD (opcional)", "") or "").strip().upper()
+        if subyacente:
+            nuevo_activo["ticker_subyacente"] = subyacente
+
         nuevos_activos[ticker] = nuevo_activo
 
     nuevo_meta = dict(meta_original or {})
     nuevo_meta["version"] = int(nuevo_meta.get("version", 1)) + 1
     nuevo_meta["ultima_actualizacion"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    if smart_dca is not None:
+        nuevo_meta["smart_dca"] = normalizar_smart_dca(smart_dca)
 
     return {"meta": nuevo_meta, "categorias": nuevas_categorias, "activos": nuevos_activos}
 
@@ -409,6 +480,7 @@ def guardar_desde_editor(
     df_activos: pd.DataFrame,
     meta_original: Optional[Dict[str, Any]] = None,
     path: PathLike = CONFIG_PATH,
+    smart_dca: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Punto de entrada UNICO que usa la UI (Pestana 2, boton "Guardar y
@@ -426,9 +498,58 @@ def guardar_desde_editor(
     if errores:
         raise ConfigError("\n".join(f"- {e}" for e in errores))
 
-    nuevo_config = construir_config_desde_editor(df_categorias, df_activos, meta_original)
+    nuevo_config = construir_config_desde_editor(
+        df_categorias, df_activos, meta_original, smart_dca=smart_dca
+    )
     save_config(nuevo_config, path=path)
     return nuevo_config
+
+
+def normalizar_smart_dca(raw: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Mezcla `raw` con SMART_DCA_DEFAULTS y tipa cada campo de forma segura."""
+    src = {**SMART_DCA_DEFAULTS, **(raw or {})}
+    return {
+        "rsi_periodo": int(src["rsi_periodo"]),
+        "dd_ventana": int(src["dd_ventana"]),
+        "dd_min_periods": int(src["dd_min_periods"]),
+        "div_lb_left": int(src["div_lb_left"]),
+        "div_lb_right": int(src["div_lb_right"]),
+        "div_ventana_dias": int(src["div_ventana_dias"]),
+        "usar_divergencia": bool(src["usar_divergencia"]),
+        "anti_drift_activo": bool(src["anti_drift_activo"]),
+        "anti_drift_umbral_pp": float(src["anti_drift_umbral_pp"]),
+        "umbral_rsi_ganga": float(src["umbral_rsi_ganga"]),
+        "umbral_dd_ganga": float(src["umbral_dd_ganga"]),
+        "mult_ganga": float(src["mult_ganga"]),
+        "umbral_rsi_descuento": float(src["umbral_rsi_descuento"]),
+        "umbral_dd_descuento": float(src["umbral_dd_descuento"]),
+        "mult_descuento": float(src["mult_descuento"]),
+        "umbral_rsi_euforia": float(src["umbral_rsi_euforia"]),
+        "mult_euforia": float(src["mult_euforia"]),
+        "umbral_rsi_caliente": float(src["umbral_rsi_caliente"]),
+        "mult_caliente": float(src["mult_caliente"]),
+        "mult_neutral": float(src["mult_neutral"]),
+    }
+
+
+def get_smart_dca_params(config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Devuelve la configuracion vigente de Smart DCA (con defaults)."""
+    config = config or load_config()
+    raw = (config.get("meta") or {}).get("smart_dca")
+    return normalizar_smart_dca(raw if isinstance(raw, dict) else None)
+
+
+def get_modo_dca(ticker: str, config: Dict[str, Any]) -> str:
+    """
+    Modo DCA de un activo: 'core_fijo' o 'smart_tilt'.
+    Si el activo no declara 'modo_dca', usa 'core_fijo' para la categoria
+    Core y 'smart_tilt' para el resto.
+    """
+    datos = (config.get("activos") or {}).get(ticker, {}) or {}
+    modo = datos.get("modo_dca")
+    if modo in MODOS_DCA:
+        return modo
+    return "core_fijo" if datos.get("categoria") == "Core" else "smart_tilt"
 
 
 # ---------------------------------------------------------------------------

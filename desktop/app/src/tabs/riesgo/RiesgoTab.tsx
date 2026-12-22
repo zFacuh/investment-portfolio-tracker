@@ -3,7 +3,7 @@ import type { EChartsOption } from "echarts";
 import { getComposicion, getObjetivo, getRiesgoReal, getStress, type Barra } from "../../api";
 import { lineasTiempo } from "../../components/graficos";
 import { Grafico } from "../../components/Grafico";
-import { Avisos, Card, MiniKpi } from "../../components/ui";
+import { Avisos, Card, MiniKpi, Segmento } from "../../components/ui";
 import { useDatos } from "../../components/useDatos";
 import { dinero, fecha, fpct, num } from "../../format";
 import { t, tb, tm } from "../../i18n";
@@ -394,10 +394,23 @@ function Composicion({ version }: { version: number }) {
 // ------------------------------------------------------------------ cartera objetivo
 function CarteraObjetivo({ version }: { version: number }) {
   const { colores: c } = useTema();
-  const { datos, error } = useDatos(getObjetivo, [version]);
+  const [moneda, setMoneda] = useState<"usd" | "ars">("usd");
+  const { datos, error, cargando } = useDatos(() => getObjetivo(moneda), [moneda, version]);
   if (!datos) {
     return (
-      <Card titulo="Tu cartera objetivo">
+      <Card
+        titulo="Tu cartera objetivo"
+        acciones={
+          <Segmento
+            valor={moneda}
+            onChange={setMoneda}
+            opciones={[
+              { id: "usd", nombre: "En USD (subyacente)" },
+              { id: "ars", nombre: "En ARS (CEDEARs)" },
+            ]}
+          />
+        }
+      >
         {error ? <div className="alerta error">{tm(error)}</div> : <Cargando texto="Descargando el último año de precios de tus activos objetivo…" />}
       </Card>
     );
@@ -407,7 +420,27 @@ function CarteraObjetivo({ version }: { version: number }) {
   const fondo = (v: number | null) => (v == null ? "transparent" : alfa(v >= 0 ? c.neg : c.accent, 0.08 + 0.62 * Math.min(Math.abs(v), 1)));
 
   return (
-    <Card titulo="Tu cartera objetivo" sub="Según los % de tu configuración · últimos 12 meses (no lo que ya tenés comprado)">
+    <Card
+      titulo="Tu cartera objetivo"
+      sub={
+        datos.moneda === "usd"
+          ? "Según los % de tu configuración · últimos 12 meses en USD (sin ruido de CCL)"
+          : "Según los % de tu configuración · últimos 12 meses en ARS (incluye CCL)"
+      }
+      acciones={
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          {cargando && <div className="spinner chico" />}
+          <Segmento
+            valor={moneda}
+            onChange={setMoneda}
+            opciones={[
+              { id: "usd", nombre: "En USD (subyacente)" },
+              { id: "ars", nombre: "En ARS (CEDEARs)" },
+            ]}
+          />
+        </div>
+      }
+    >
       <Avisos avisos={[...datos.advertencias, ...(datos.sin_datos.length ? [t("Sin histórico disponible para: {x} (quedan afuera).", { x: datos.sin_datos.join(", ") })] : [])]} titulo="Aclaraciones sobre estos datos" />
       <div className="mini-kpis" style={{ marginTop: 12 }}>
         <MiniKpi etq="Volatilidad anualizada del portafolio" val={pctSimple(datos.volatilidad)} />
@@ -434,7 +467,11 @@ function CarteraObjetivo({ version }: { version: number }) {
               </div>
             ))}
           </div>
-          <div className="cfg-nota faint">{t("Rendimientos diarios. Los CEDEARs cotizan en ARS: su correlación incluye el efecto del dólar CCL.")}</div>
+          <div className="cfg-nota faint">
+            {datos.moneda === "usd"
+              ? t("Rendimientos diarios de los subyacentes en EE.UU. (USD, ajustados por dividendos), eliminando la correlación artificial del dólar CCL.")
+              : t("Rendimientos diarios. Los CEDEARs cotizan en ARS: su correlación incluye el efecto del dólar CCL.")}
+          </div>
         </div>
         <div>
           <h3>{t("Volatilidad y drawdown por activo")}</h3>

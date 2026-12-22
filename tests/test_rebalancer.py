@@ -304,3 +304,35 @@ def test_transicion_ticker_inexistente_lanza_error():
     config, holdings = _cartera_con_fuera_de_objetivo()
     with pytest.raises(RebalancerError):
         calcular_transicion(holdings, config, vender=["NOEXISTE"])
+
+
+def test_reasignar_vuelto_reduce_sobrante_y_no_compra_sobreponderados():
+    config = build_config(
+        categorias={"Core": 50.0, "Satelite": 50.0},
+        activos={
+            "AAA": ("Core", 100.0),      # 50% obj
+            "BBB": ("Satelite", 50.0),   # 25% obj
+            "CCC": ("Satelite", 50.0),   # 25% obj
+        },
+    )
+    # AAA y BBB subponderados; CCC muy sobreponderado (no debe recibir compras nunca).
+    # Con monto_x = 3900: AAA recibe ~2600 (2 nom) y BBB ~1300 (1 nom) => vuelto 882;
+    # Con monto_x = 5800 y 3 subponderados vs 1 sobreponderado, probamos con 2 subponderados
+    # donde ambos quedan cortos de 1 nominal extra: monto_x = 2900 -> AAA ~1933 (1 nom), BBB ~966 (0 nom) -> vuelto 1894!
+    holdings = build_holdings(
+        {
+            "AAA": ("Core", 1_000.0, 0.0),
+            "BBB": ("Satelite", 1_000.0, 0.0),
+            "CCC": ("Satelite", 1_000.0, 50_000.0),
+        }
+    )
+    monto_x = 2_900.0
+    sin_reasignar = calcular_rebalanceo(holdings, config, monto_x=monto_x, reasignar_vuelto=False)
+    con_reasignar = calcular_rebalanceo(holdings, config, monto_x=monto_x, reasignar_vuelto=True)
+
+    assert con_reasignar.vuelto_total < sin_reasignar.vuelto_total
+    assert con_reasignar.costo_total_estimado <= monto_x + TOLERANCIA
+
+    tabla = con_reasignar.ordenes.set_index("Ticker")
+    assert tabla.loc["CCC", "Nominales a Comprar"] == 0.0
+    assert tabla.loc["AAA", "Nominales a Comprar"] + tabla.loc["BBB", "Nominales a Comprar"] == 2.0

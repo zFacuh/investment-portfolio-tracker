@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
-import type { Panel, Rebalanceo } from "../../api";
+import type { Panel } from "../../api";
 import { Grafico } from "../../components/Grafico";
 import { Card, Segmento, Ticker } from "../../components/ui";
 import { ars, pct } from "../../format";
@@ -61,22 +61,22 @@ function dona(c: ColoresGrafico, datos: { name: string; value: number }[], color
   };
 }
 
-export function Distribucion({ p, reb }: { p: Panel; reb: Rebalanceo | null }) {
+export function Distribucion({ p, proyeccion }: { p: Panel; proyeccion: Record<string, number | null> | null }) {
   const { colores: c } = useTema();
   const colores = useColoresTicker(p.orden_tickers);
   const [vista, setVista] = useState<"actual" | "proyectada">("actual");
-  useEffect(() => setVista(reb ? "proyectada" : "actual"), [reb]);
+  useEffect(() => setVista(proyeccion ? "proyectada" : "actual"), [proyeccion]);
 
   const actual = useMemo(
     () => p.tenencia.filter((f) => (f["Valor ARS"] as number) > 0).map((f) => ({ name: f.Ticker as string, value: f["Valor ARS"] as number })),
     [p.tenencia],
   );
   const proyectada = useMemo(() => {
-    if (!reb) return null;
+    if (!proyeccion) return null;
     const m = new Map(actual.map((d) => [d.name, d.value]));
-    for (const [t, v] of Object.entries(reb.proyeccion)) m.set(t, (m.get(t) ?? 0) + (v ?? 0));
+    for (const [t, v] of Object.entries(proyeccion)) m.set(t, (m.get(t) ?? 0) + (v ?? 0));
     return [...m].map(([name, value]) => ({ name, value }));
-  }, [reb, actual]);
+  }, [proyeccion, actual]);
   const objetivo = p.objetivo.filter((o) => o.pct).map((o) => ({ name: o.ticker, value: o.pct as number }));
 
   const izq = vista === "proyectada" && proyectada ? proyectada : actual;
@@ -98,7 +98,7 @@ export function Distribucion({ p, reb }: { p: Panel; reb: Rebalanceo | null }) {
           onChange={setVista}
           opciones={[
             { id: "actual", nombre: "Actual" },
-            { id: "proyectada", nombre: "Proyectada", deshabilitado: !reb, tooltip: !reb ? "Calculá un rebalanceo primero" : undefined },
+            { id: "proyectada", nombre: "Proyectada", deshabilitado: !proyeccion, tooltip: !proyeccion ? "Calculá un rebalanceo primero" : undefined },
           ]}
         />
       }

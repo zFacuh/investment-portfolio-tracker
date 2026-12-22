@@ -115,7 +115,9 @@ ETF/CEDEAR IBIT, que sigue el precio de BTC). Cuando esto pasa:
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Deque, Dict, List, Optional
 
 import pandas as pd
 
@@ -162,6 +164,7 @@ COLUMNAS_SALIDA = [
     "Precio Promedio Compra ARS",
     "P&L ARS",
     "P&L %",
+    "P&L Realizado ARS",
     # v6.3 (Ticker Alias vinculado, ej. BTC <-> IBIT): None/NaN en
     # cualquier activo que no tenga "alias_ticker" configurado. Ver el
     # docstring del modulo y core.rebalancer para el detalle de uso.
@@ -170,6 +173,138 @@ COLUMNAS_SALIDA = [
     "Alias Moneda",
     "Alias Precio ARS",
 ]
+
+
+@dataclass
+class ResumenCostoFIFO:
+    cantidad_abierta: float
+    costo_base_ars: float
+    precio_promedio_ars: Optional[float]
+    pnl_realizado_ars: float
+    ventas_sin_lote: float = 0.0
+
+
+def calcular_costos_fifo_byma(movimientos: pd.DataFrame) -> Dict[str, ResumenCostoFIFO]:
+    """
+    Calcula costo base, precio promedio de lotes abiertos y P&L realizado
+    por ticker usando metodo FIFO cronologico estricto sobre los
+    movimientos de Cocos Capital (COMPRA, VENTA y DIVIDENDO_ESPECIE).
+
+    - COMPRA: agrega un lote `[cantidad, costo_total / cantidad]` usando
+      `abs(total)` (ya neto de comision/IVA) o `abs(cantidad * precio)` si
+      `total` no esta disponible.
+    - DIVIDENDO_ESPECIE: agrega nominales a costo $0.
+    - VENTA: consume los lotes mas antiguos (FIFO) y acumula la diferencia
+      contra el ingreso neto (`total`) en `pnl_realizado_ars`.
+    """
+    tipos = {"COMPRA", "VENTA", "DIVIDENDO_ESPECIE"}
+    if movimientos is None or movimientos.empty:
+        return {}
+
+    ops = movimientos[
+        movimientos["tipo_operacion_norm"].isin(tipos) & movimientos["ticker"].notna()
+    ].copy()
+    if ops.empty:
+        return {}
+
+    ops["_prio"] = ops["tipo_operacion_norm"].map(
+        {"COMPRA": 0, "DIVIDENDO_ESPECIE": 0, "VENTA": 1}
+    ).fillna(2)
+
+    cols_orden = []
+    if "fechaEjecucion" in ops.columns:
+        cols_orden.append("fechaEjecucion")
+    cols_orden.append("_prio")
+    if "nroTicket" in ops.columns:
+        cols_orden.append("nroTicket")
+    ops = ops.sort_values(cols_orden, kind="mergesort", na_position="last")
+
+    resultados: Dict[str, ResumenCostoFIFO] = {}
+    for ticker, grupo in ops.groupby("ticker", sort=False):
+        lotes: Deque[List[float]] = deque()
+        pnl_realizado = 0.0
+        ventas_sin_lote = 0.0
+
+        for _, fila in grupo.iterrows():
+            tipo = fila["tipo_operacion_norm"]
+            cant_raw = fila.get("cantidad")
+            if cant_raw is None or pd.isna(cant_raw):
+                continue
+            cant = float(cant_raw)
+            if abs(cant) <= 1e-12:
+                continue
+
+            total_raw = fila.get("total")
+            precio_raw = fila.get("precio")
+
+            if tipo == "COMPRA":
+                q = abs(cant)
+                if total_raw is not None and pd.notna(total_raw):
+                    costo = abs(float(total_raw))
+                elif precio_raw is not None and pd.notna(precio_raw):
+                    costo = abs(q * float(precio_raw))
+                else:
+                    costo = 0.0
+                lotes.append([q, costo / q])
+
+            elif tipo == "DIVIDENDO_ESPECIE":
+                q = abs(cant)
+                lotes.append([q, 0.0])
+
+            elif tipo == "VENTA":
+                q_vender = abs(cant)
+                if total_raw is not None and pd.notna(total_raw):
+                    ingreso_neto = float(total_raw)
+                elif precio_raw is not None and pd.notna(precio_raw):
+                    ingreso_neto = q_vender * float(precio_raw)
+                else:
+                    ingreso_neto = 0.0
+
+                restante = q_vender
+                costo_vendido = 0.0
+                q_cubierta = 0.0
+                while restante > 1e-12 and lotes:
+                    lote = lotes[0]
+                    tomar = min(restante, lote[0])
+                    costo_vendido += tomar * lote[1]
+                    q_cubierta += tomar
+                    lote[0] -= tomar
+                    restante -= tomar
+                    if lote[0] <= 1e-12:
+                        lotes.popleft()
+
+                if q_cubierta > 1e-12:
+                    frac = q_cubierta / q_vender
+                    pnl_realizado += ingreso_neto * frac - costo_vendido
+                if restante > 1e-12:
+                    ventas_sin_lote += restante
+
+        cant_abierta = sum(q for q, _ in lotes)
+        costo_base = sum(q * u for q, u in lotes)
+        precio_prom = (costo_base / cant_abierta) if cant_abierta > 1e-9 else None
+        resultados[str(ticker)] = ResumenCostoFIFO(
+            cantidad_abierta=float(cant_abierta),
+            costo_base_ars=float(costo_base),
+            precio_promedio_ars=float(precio_prom) if precio_prom is not None else None,
+            pnl_realizado_ars=float(pnl_realizado),
+            ventas_sin_lote=float(ventas_sin_lote),
+        )
+
+    return resultados
+
+
+def calcular_costos_fifo_usd(movimientos: pd.DataFrame, ccl_hist: pd.Series) -> Dict[str, ResumenCostoFIFO]:
+    """Igual que calcular_costos_fifo_byma, pero en dolares: cada operacion se
+    convierte al CCL de SU dia. Los campos *_ars del resultado quedan en USD."""
+    from core.performance import valores_en_fechas
+
+    ops = movimientos[movimientos["ticker"].notna() & movimientos["fechaEjecucion"].notna()].copy()
+    if ops.empty:
+        return {}
+    ccl = valores_en_fechas(ccl_hist, ops["fechaEjecucion"])
+    ops["total"] = ops["total"].astype(float) / ccl
+    ops["precio"] = ops["precio"].astype(float) / ccl
+    return calcular_costos_fifo_byma(ops)
 
 
 def calcular_posiciones_byma(movimientos: pd.DataFrame) -> Dict[str, float]:
@@ -188,34 +323,16 @@ def calcular_posiciones_byma(movimientos: pd.DataFrame) -> Dict[str, float]:
 
 def calcular_costo_neto_byma(movimientos: pd.DataFrame) -> Dict[str, float]:
     """
-    Aproxima el costo neto invertido (en ARS) por ticker, sumando la
-    columna 'total' de todas las Compras/Ventas de ese ticker. 'total'
-    ya viene negativo en las compras (salida de caja) y positivo en las
-    ventas (entrada de caja), asi que -sum(total) es la caja neta
-    puesta en ese activo.
-
-    LIMITACION IMPORTANTE: esto es un costo promedio simplificado, no
-    un calculo FIFO/LIFO de lotes. Si hubo ventas PARCIALES de un
-    ticker, el costo neto resultante ya no representa fielmente el
-    costo de base de lo que queda en cartera (mezcla el costo de lo
-    vendido con lo que se mantiene). Para una posicion que solo tuvo
-    compras (el caso mas comun en una cartera en armado) es exacto.
-
-    Esta funcion usa el costo REAL (comision/IVA efectivamente cobrados
-    por el broker en cada operacion pasada, ya incluidos en 'total').
-    Para una orden NUEVA todavia no ejecutada, ese dato real no existe
-    -- core.rebalancer.calcular_rebalanceo usa una comision/IVA
-    ESTIMADA (`core.rebalancer.COMISION_PCT_APROX`, calibrada contra el
-    promedio observado en este mismo historico) para descontarla del
-    monto sugerido. Ver el docstring de ese modulo para el detalle.
+    Devuelve el costo base en ARS de los lotes abiertos por ticker (metodo
+    FIFO, ver `calcular_costos_fifo_byma`). Wrapper retrocompatible para
+    callers que esperan `{ticker: costo_base_ars}`.
     """
-    operaciones = movimientos[
-        movimientos["tipo_operacion_norm"].isin(OPERACIONES_QUE_MUEVEN_POSICION)
-        & movimientos["ticker"].notna()
-    ]
-    if operaciones.empty:
-        return {}
-    return (-operaciones.groupby("ticker")["total"].sum()).to_dict()
+    fifo = calcular_costos_fifo_byma(movimientos)
+    return {
+        t: r.costo_base_ars
+        for t, r in fifo.items()
+        if r.cantidad_abierta > 1e-9
+    }
 
 
 def calcular_posiciones_dividendo_especie(movimientos: pd.DataFrame) -> Dict[str, float]:
@@ -238,8 +355,12 @@ def calcular_posiciones_dividendo_especie(movimientos: pd.DataFrame) -> Dict[str
     return operaciones.groupby("ticker")["cantidad"].sum().to_dict()
 
 
-def calcular_cash_dividendos(movimientos: pd.DataFrame) -> float:
+def calcular_cash_dividendos(movimientos: pd.DataFrame, ccl_hist: Optional[pd.Series] = None) -> float:
     """
+    Con `ccl_hist`, los dividendos cobrados en dolares tambien suman, al CCL
+    del dia de cobro (mismo criterio que la curva historica). Sin CCL quedan
+    afuera, como se explica abajo.
+
     Saldo de cash disponible (no invertido) acumulado por dividendos en
     efectivo: DIVIDENDO + AJUSTE_DIVIDENDO (siempre, no tienen ticker) y
     DIVIDENDO_ESPECIE cuando NO resuelve un ticker real (pagado en
@@ -249,6 +370,13 @@ def calcular_cash_dividendos(movimientos: pd.DataFrame) -> float:
     sobre por que esto es una aproximacion conservadora del ingreso
     bruto real por dividendos.
     """
+    fechas = movimientos["fechaEjecucion"].dropna() if ccl_hist is not None else None
+    if fechas is not None and not fechas.empty:
+        from core.historical_curve import _serie_cash_dividendos_diario
+
+        rango = pd.date_range(fechas.min().normalize(), fechas.max().normalize(), freq="D")
+        return float(_serie_cash_dividendos_diario(movimientos, rango, ccl_hist).iloc[-1])
+
     cash_directo = movimientos[movimientos["tipo_operacion_norm"].isin(OPERACIONES_DIVIDENDO_CASH)]
     especie_sin_ticker = movimientos[
         (movimientos["tipo_operacion_norm"].isin(OPERACIONES_DIVIDENDO_ESPECIE))
@@ -287,6 +415,7 @@ def calcular_tenencia_actual(
     movimientos: Optional[pd.DataFrame] = None,
     cotizaciones: Optional[Dict[str, Cotizacion]] = None,
     tenencias_manuales: Optional[List[Dict[str, Any]]] = None,
+    ccl_hist: Optional[pd.Series] = None,
 ) -> pd.DataFrame:
     """
     Arma la tabla de tenencia actual consolidando DOS fuentes de
@@ -324,7 +453,7 @@ def calcular_tenencia_actual(
 
     posiciones_byma = calcular_posiciones_byma(movimientos)
     posiciones_especie = calcular_posiciones_dividendo_especie(movimientos)
-    costos_netos_byma = calcular_costo_neto_byma(movimientos)
+    costos_fifo = calcular_costos_fifo_byma(movimientos)
     cantidades_manuales, categorias_manuales = _consolidar_tenencias_manuales(tenencias_manuales)
 
     # Cache perezoso del CCL, compartido entre el alias vinculado (mas
@@ -382,6 +511,7 @@ def calcular_tenencia_actual(
         alias_precio_actual = None
         alias_moneda = None
         alias_precio_ars = None
+        alias_combinado = False
         if alias_ticker:
             alias_cantidad = posiciones_byma.get(alias_ticker, 0.0) + cantidades_manuales.get(
                 alias_ticker, 0.0
@@ -400,6 +530,7 @@ def calcular_tenencia_actual(
                 print(f"[holdings] Alias '{alias_ticker}' de '{ticker}' sin cotizacion: {e}")
 
             if abs(alias_cantidad) > 1e-9 and alias_precio_ars is not None:
+                alias_combinado = True
                 alias_valor_ars = round(alias_cantidad * alias_precio_ars, 2)
                 valor_ars = (valor_ars or 0.0) + alias_valor_ars
                 # Cantidad mostrada: se reexpresa el Valor ARS COMBINADO
@@ -410,31 +541,29 @@ def calcular_tenencia_actual(
                 if precio_ars:
                     cantidad = valor_ars / precio_ars
 
-        # Costo neto / P&L: solo tiene sentido para activos operados en
-        # Cocos Capital (fuente yfinance) y con posicion abierta. La
-        # parte manual (si la hay) no tiene costo de base conocido, asi
-        # que el P&L sigue reflejando unicamente el costo de lo comprado
-        # por el broker -- no se pretende inventar un costo para lo
-        # cargado a mano.
+        # Costo base FIFO / P&L: sobre lotes abiertos de Cocos Capital.
+        # La parte manual (si la hay) no tiene costo de base conocido, asi
+        # que valuamos P&L solo sobre `res_fifo.cantidad_abierta` para no
+        # distorsionar ni el precio promedio ni la ganancia %.
         costo_neto = None
         pnl_ars = None
         pnl_pct = None
         precio_promedio_compra = None
-        if fuente == "yfinance" and cantidad and abs(cantidad) > 1e-9:
-            costo_neto = costos_netos_byma.get(ticker)
-            if costo_neto is not None and valor_ars is not None:
-                pnl_ars = round(valor_ars - costo_neto, 2)
-                if abs(costo_neto) > 1e-9:
-                    pnl_pct = round(pnl_ars / costo_neto * 100, 2)
-            # Precio Promedio de Compra = Costo Neto ARS / Cantidad -- misma
-            # base (y misma limitacion documentada arriba: costo_neto solo
-            # cubre lo comprado via Cocos Capital, no la parte manual si la
-            # hay) que ya usa el P&L de esta fila, asi que hereda el mismo
-            # caveat: exacto si solo hubo compras, aproximado si hubo
-            # ventas parciales o tenencia manual mezclada con el mismo
-            # ticker (ver calcular_costo_neto_byma).
-            if costo_neto is not None:
-                precio_promedio_compra = round(costo_neto / cantidad, 2)
+        pnl_realizado = None
+        if fuente == "yfinance" and not alias_combinado:
+            res_fifo = costos_fifo.get(ticker)
+            if res_fifo is not None:
+                if abs(res_fifo.pnl_realizado_ars) > 1e-9:
+                    pnl_realizado = round(res_fifo.pnl_realizado_ars, 2)
+                if res_fifo.cantidad_abierta > 1e-9 and cantidad and abs(cantidad) > 1e-9:
+                    costo_neto = round(res_fifo.costo_base_ars, 2)
+                    if res_fifo.precio_promedio_ars is not None:
+                        precio_promedio_compra = round(res_fifo.precio_promedio_ars, 2)
+                    if precio_ars is not None:
+                        valor_byma = res_fifo.cantidad_abierta * precio_ars
+                        pnl_ars = round(valor_byma - res_fifo.costo_base_ars, 2)
+                        if res_fifo.costo_base_ars > 1e-9:
+                            pnl_pct = round(pnl_ars / res_fifo.costo_base_ars * 100, 2)
 
         filas.append(
             {
@@ -446,10 +575,11 @@ def calcular_tenencia_actual(
                 "Precio ARS": precio_ars,
                 "Valor ARS": valor_ars,
                 "% Real": None,  # se completa abajo, una vez que se conoce el total
-                "Costo Neto ARS": round(costo_neto, 2) if costo_neto is not None else None,
+                "Costo Neto ARS": costo_neto,
                 "Precio Promedio Compra ARS": precio_promedio_compra,
                 "P&L ARS": pnl_ars,
                 "P&L %": pnl_pct,
+                "P&L Realizado ARS": pnl_realizado,
                 "Alias Ticker": alias_ticker,
                 "Alias Precio Actual": alias_precio_actual,
                 "Alias Moneda": alias_moneda,
@@ -513,19 +643,25 @@ def calcular_tenencia_actual(
 
         valor_ars = round(cantidad * precio_ars, 2) if precio_ars is not None else None
 
-        # Costo neto / P&L: igual que en el loop de config, solo tiene
-        # sentido si hubo Compras/Venta reales via Cocos Capital para
-        # este ticker (la parte manual no tiene costo de base conocido).
-        costo_neto = costos_netos_byma.get(ticker)
+        # Costo base FIFO / P&L para huerfanos operados en Cocos Capital.
+        costo_neto = None
         pnl_ars = None
         pnl_pct = None
         precio_promedio_compra = None
-        if costo_neto is not None and valor_ars is not None:
-            pnl_ars = round(valor_ars - costo_neto, 2)
-            if abs(costo_neto) > 1e-9:
-                pnl_pct = round(pnl_ars / costo_neto * 100, 2)
-        if costo_neto is not None and cantidad and abs(cantidad) > 1e-9:
-            precio_promedio_compra = round(costo_neto / cantidad, 2)
+        pnl_realizado = None
+        res_fifo = costos_fifo.get(ticker)
+        if res_fifo is not None:
+            if abs(res_fifo.pnl_realizado_ars) > 1e-9:
+                pnl_realizado = round(res_fifo.pnl_realizado_ars, 2)
+            if res_fifo.cantidad_abierta > 1e-9:
+                costo_neto = round(res_fifo.costo_base_ars, 2)
+                if res_fifo.precio_promedio_ars is not None:
+                    precio_promedio_compra = round(res_fifo.precio_promedio_ars, 2)
+                if precio_ars is not None:
+                    valor_byma = res_fifo.cantidad_abierta * precio_ars
+                    pnl_ars = round(valor_byma - res_fifo.costo_base_ars, 2)
+                    if res_fifo.costo_base_ars > 1e-9:
+                        pnl_pct = round(pnl_ars / res_fifo.costo_base_ars * 100, 2)
 
         filas.append(
             {
@@ -537,10 +673,11 @@ def calcular_tenencia_actual(
                 "Precio ARS": precio_ars,
                 "Valor ARS": valor_ars,
                 "% Real": None,
-                "Costo Neto ARS": round(costo_neto, 2) if costo_neto is not None else None,
+                "Costo Neto ARS": costo_neto,
                 "Precio Promedio Compra ARS": precio_promedio_compra,
                 "P&L ARS": pnl_ars,
                 "P&L %": pnl_pct,
+                "P&L Realizado ARS": pnl_realizado,
             }
         )
 
@@ -552,7 +689,7 @@ def calcular_tenencia_actual(
     # del pipeline (rebalanceo, equity curve, etc. la ven como cualquier
     # otra fila). Se omite si el saldo neteo a ~0 (ninguna cuenta con
     # dividendos, o dividendos + notas de debito que se cancelan).
-    cash_dividendos = calcular_cash_dividendos(movimientos)
+    cash_dividendos = calcular_cash_dividendos(movimientos, ccl_hist)
     if abs(cash_dividendos) > 1e-9:
         filas.append(
             {
@@ -568,6 +705,7 @@ def calcular_tenencia_actual(
                 "Precio Promedio Compra ARS": None,
                 "P&L ARS": None,
                 "P&L %": None,
+                "P&L Realizado ARS": None,
             }
         )
 
@@ -588,6 +726,34 @@ def calcular_tenencia_actual(
     # como fila en `tenencia` con su Valor ARS y % Real.
 
     return tenencia
+
+
+def agregar_pnl_usd(tenencia: pd.DataFrame, movimientos: pd.DataFrame, ccl_hist: Optional[pd.Series], ccl_hoy: Optional[float]) -> pd.DataFrame:
+    """
+    Suma "Costo Neto USD", "P&L USD", "P&L % USD" y "P&L Realizado USD": lo que
+    vale hoy al CCL de hoy menos lo que costo al CCL del dia de cada compra. Es
+    la ganancia real en dolares (no la ganancia en pesos dividida por el CCL).
+    """
+    out = tenencia.copy()
+    columnas = ["Costo Neto USD", "P&L USD", "P&L % USD", "P&L Realizado USD"]
+    for c in columnas:
+        out[c] = None
+    if ccl_hist is None or ccl_hist.empty or not ccl_hoy:
+        return out
+    fifo = calcular_costos_fifo_usd(movimientos, ccl_hist)
+    for i, fila in out.iterrows():
+        r = fifo.get(fila["Ticker"])
+        # Mismas filas que tienen P&L en pesos (las de alias combinado no lo tienen).
+        if r is None or pd.isna(fila["P&L ARS"]):
+            continue
+        costo = r.costo_base_ars
+        pnl = r.cantidad_abierta * float(fila["Precio ARS"]) / float(ccl_hoy) - costo
+        out.at[i, "Costo Neto USD"] = round(costo, 2)
+        out.at[i, "P&L USD"] = round(pnl, 2)
+        out.at[i, "P&L % USD"] = round(pnl / costo * 100, 2) if costo > 1e-9 else None
+        if abs(r.pnl_realizado_ars) > 1e-9:
+            out.at[i, "P&L Realizado USD"] = round(r.pnl_realizado_ars, 2)
+    return out
 
 
 if __name__ == "__main__":

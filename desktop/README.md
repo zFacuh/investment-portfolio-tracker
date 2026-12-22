@@ -1,7 +1,7 @@
 # Investment Portfolio Tracker — desktop app
 
-Native Windows app built with **Tauri + React**. It reuses the same Python
-engine (`core/`) as the Streamlit version, without duplicating calculations.
+Native Windows app built with **Tauri + React**. All the
+calculations live in the Python engine (`core/`).
 Setup, data loading and build instructions are in the main
 [README](../README.md) ([español](../README.es.md)).
 

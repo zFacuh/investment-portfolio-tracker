@@ -13,9 +13,13 @@ dollars (CCL) and in inflation-adjusted pesos.
 
 ## What it does
 
-- **Overview & rebalancing**: current holdings, allocation vs. your target, a
-  DCA calculator that tells you what to buy with this month's money, and
-  tolerance-band rebalancing.
+- **Overview & rebalancing**: your real gain in dollars and in pesos, current
+  holdings, allocation vs. your target, a DCA calculator that tells you what to
+  buy with this month's money, and tolerance-band rebalancing.
+- **Smart DCA** (optional): tilts the monthly purchase of the assets you choose
+  toward the ones that have dropped (RSI and drawdown), without holding cash
+  back. It can carry over what whole CEDEARs didn't let you buy. In backtests
+  the improvement over a regular DCA was small and not statistically proven.
 - **Performance**: time-weighted return (TWR), money-weighted return (IRR),
   benchmarks (SPY, QQQ, bitcoin...) that simulate your same contributions,
   monthly returns and per-asset contribution.
@@ -81,6 +85,8 @@ Each export only covers the period you chose, so just keep adding files:
   into one history.
 - Overlapping exports are fine: duplicate rows are removed by their ticket
   number (`nroTicket`).
+- Stock splits and CEDEAR ratio changes are detected and applied to your older
+  trades automatically.
 - To keep the folder tidy, the app automatically moves every CSV except the
   newest one into a `procesados` subfolder. Those files are still read.
   Nothing is ever deleted, so don't delete them yourself either: older exports
@@ -152,15 +158,8 @@ that folder.
 
 ## Run from source
 
-Useful if you want to change the code, or prefer the web version.
-
-| | Desktop app | Web version |
-|---|---|---|
-| What it is | Native window (Tauri + React) | Streamlit page in your browser |
-| Requires | Python 3.10+, Node.js 22, Rust | Python 3.10+ |
-| Start it | `desktop\abrir_app.bat` | `run.bat` |
-
-Both use the same Python engine (`core/`) and the same data files.
+Useful if you want to change the code. Requires Python 3.10+, Node.js 22 and
+Rust.
 
 ```bash
 git clone https://github.com/zFacuh/investment-portfolio-tracker.git
@@ -168,11 +167,10 @@ cd investment-portfolio-tracker
 py -3 -m pip install -r requirements.txt -r desktop/backend/requirements.txt
 ```
 
-- **Web version**: double-click `run.bat`, or `py -3 -m streamlit run app.py`.
-- **Desktop app**: install [Node.js 22](https://nodejs.org/) and
-  [Rust](https://rustup.rs/) (with the Visual Studio C++ Build Tools it
-  offers), then double-click `desktop/abrir_app.bat`, or `npm install` and
-  `npm run tauri dev` from `desktop/app`.
+Install [Node.js 22](https://nodejs.org/) and [Rust](https://rustup.rs/) (with
+the Visual Studio C++ Build Tools it offers), then double-click
+`desktop/abrir_app.bat`, or run `npm install` and `npm run tauri dev` from
+`desktop/app`.
 
 From source, your CSVs go in `data/movimientos/` inside the project folder.
 `IPT_PYTHON` picks the Python interpreter (default `py -3`). The engine's log is
@@ -198,7 +196,6 @@ core/              Calculation engine (Python): CSV parsing, holdings, returns, 
 desktop/backend/   Local API (FastAPI) that the desktop app talks to, on 127.0.0.1:8765
 desktop/app/       Desktop interface (React + TypeScript) and window (Tauri / Rust)
 desktop/scripts/   Packaging of the Python engine for the installer
-ui/, app.py        Web version (Streamlit)
 config/, data/     Example portfolio and demo data (your own files are git-ignored)
 tests/             Tests for the engine: py -3 -m pytest
 ```

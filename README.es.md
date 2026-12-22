@@ -13,9 +13,14 @@ pesos, en dólares (CCL) y en pesos ajustados por inflación.
 
 ## Qué hace
 
-- **Panel y rebalanceo**: tenencia actual, distribución contra tu objetivo,
-  una calculadora DCA que te dice qué comprar con la plata del mes, y
-  rebalanceo por banda de tolerancia.
+- **Panel y rebalanceo**: tu ganancia real en dólares y en pesos, tenencia
+  actual, distribución contra tu objetivo, una calculadora DCA que te dice qué
+  comprar con la plata del mes, y rebalanceo por banda de tolerancia.
+- **Smart DCA** (opcional): inclina la compra del mes, entre los activos que
+  elijas, hacia los que más cayeron (RSI y caída desde el máximo), sin dejar
+  plata sin invertir. Puede arrastrar lo que no alcanzó para un CEDEAR entero.
+  En los backtests la mejora contra un DCA común fue chica y no está probada
+  estadísticamente.
 - **Rendimiento**: TWR, TIR, benchmarks (SPY, QQQ, bitcoin...) que simulan tus
   mismos aportes, rendimiento mes a mes y contribución de cada activo.
 - **Aportes y dividendos**: depósitos, retiros, racha de aportes, dividendos, y
@@ -82,6 +87,8 @@ archivos:
   se juntan en una sola historia.
 - No importa si los exports se pisan: las filas repetidas se descartan por su
   número de ticket (`nroTicket`).
+- Los splits y los cambios de ratio de los CEDEARs se detectan y se aplican
+  solos a tus operaciones anteriores.
 - Para que la carpeta no se llene, la app mueve sola todos los CSV menos el más
   nuevo a una subcarpeta `procesados`, y los sigue leyendo desde ahí. Nunca
   borra nada, y vos tampoco deberías: los exports viejos son el único registro
@@ -155,15 +162,7 @@ carpeta.
 
 ## Correrla desde el código
 
-Sirve si querés modificarla, o si preferís la versión web.
-
-| | App de escritorio | Versión web |
-|---|---|---|
-| Qué es | Ventana nativa (Tauri + React) | Página de Streamlit en el navegador |
-| Necesita | Python 3.10+, Node.js 22, Rust | Python 3.10+ |
-| Cómo se abre | `desktop\abrir_app.bat` | `run.bat` |
-
-Las dos usan el mismo motor en Python (`core/`) y los mismos archivos de datos.
+Sirve si querés modificarla. Necesitás Python 3.10+, Node.js 22 y Rust.
 
 ```bash
 git clone https://github.com/zFacuh/investment-portfolio-tracker.git
@@ -171,11 +170,10 @@ cd investment-portfolio-tracker
 py -3 -m pip install -r requirements.txt -r desktop/backend/requirements.txt
 ```
 
-- **Versión web**: doble clic en `run.bat`, o `py -3 -m streamlit run app.py`.
-- **App de escritorio**: instalá [Node.js 22](https://nodejs.org/) y
-  [Rust](https://rustup.rs/) (con las Visual Studio C++ Build Tools que te
-  ofrece), y después doble clic en `desktop/abrir_app.bat`, o `npm install` y
-  `npm run tauri dev` desde `desktop/app`.
+Instalá [Node.js 22](https://nodejs.org/) y [Rust](https://rustup.rs/) (con las
+Visual Studio C++ Build Tools que te ofrece), y después doble clic en
+`desktop/abrir_app.bat`, o `npm install` y `npm run tauri dev` desde
+`desktop/app`.
 
 Desde el código, tus CSV van en `data/movimientos/` dentro de la carpeta del
 proyecto. `IPT_PYTHON` elige el intérprete de Python (por defecto `py -3`). El
@@ -201,7 +199,6 @@ core/              Motor de cálculo (Python): lectura de CSV, tenencia, rendimi
 desktop/backend/   API local (FastAPI) que usa la app de escritorio, en 127.0.0.1:8765
 desktop/app/       Interfaz de escritorio (React + TypeScript) y ventana (Tauri / Rust)
 desktop/scripts/   Empaquetado del motor en Python para el instalador
-ui/, app.py        Versión web (Streamlit)
 config/, data/     Cartera de ejemplo y datos de demostración (tus archivos los ignora git)
 tests/             Tests del motor: py -3 -m pytest
 ```

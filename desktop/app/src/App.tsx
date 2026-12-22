@@ -152,7 +152,7 @@ export default function App() {
             <span>{t("Diseño")}</span>
           </button>
           <SelectorIdioma />
-          <div className="version">{t("Versión {v}", { v: "0.6" })}</div>
+          <div className="version">{t("Versión {v}", { v: "0.7" })}</div>
         </div>
       </aside>
 

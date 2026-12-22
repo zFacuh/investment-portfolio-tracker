@@ -10,9 +10,7 @@ export interface Panel {
   kpis: {
     valor_ars: number;
     valor_usd: number | null;
-    pnl_pct: number | null;
-    brecha_pct: number | null;
-    brecha_fecha: string | null;
+    resultado: { usd: ResultadoMoneda | null; ars: ResultadoMoneda | null };
     variacion: {
       ars: number | null;
       pct: number | null;
@@ -29,11 +27,22 @@ export interface Panel {
   banda_default: number;
 }
 
+/** Ganancia contra lo aportado, en una moneda (los dolares usan el CCL de cada dia). */
+export interface ResultadoMoneda {
+  ganancia: number | null;
+  ganancia_pct: number | null;
+  aportado: number | null;
+  tir_anual: number | null;
+  brecha_pct: number | null;
+  brecha_fecha: string | null;
+}
+
 export interface Curva {
   fechas: string[];
   valor: (number | null)[];
   capital: (number | null)[];
   benchmarks: Record<string, (number | null)[]>;
+  usd: { valor: (number | null)[]; capital: (number | null)[]; benchmarks: Record<string, (number | null)[]> } | null;
   advertencias: string[];
 }
 
@@ -46,6 +55,64 @@ export interface Rebalanceo {
   advertencias: string[];
   ordenes: Fila[];
   proyeccion: Record<string, number | null>;
+}
+
+export interface SenalTecnica {
+  ticker: string;
+  subyacente: string | null;
+  modo_dca: "core_fijo" | "smart_tilt";
+  precio_usd: number | null;
+  fecha_datos: string | null;
+  velas: number;
+  rsi_14: number | null;
+  dd_60d_pct: number | null;
+  sma_50: number | null;
+  dist_sma_50_pct: number | null;
+  sma_200: number | null;
+  dist_sma_200_pct: number | null;
+  div_alcista_activa: boolean;
+  ultima_div_fecha: string | null;
+  dias_desde_div: number | null;
+  zona: string;
+  multiplicador: number;
+  advertencia: string | null;
+}
+
+export interface Senales {
+  actualizado: string;
+  advertencias: string[];
+  por_ticker: Record<string, SenalTecnica>;
+  lista: SenalTecnica[];
+}
+
+export interface SmartDCA {
+  monto_ars: number;
+  monto_usd: number | null;
+  moneda_entrada: "ARS" | "USD";
+  modo_unidades: "enteras" | "fracciones";
+  usar_divergencia: boolean;
+  anti_drift: boolean;
+  anti_drift_pp: number;
+  reasignar_vuelto: boolean;
+  asignado: number;
+  comision: number;
+  costo_total: number;
+  vuelto: number;
+  ccl: number | null;
+  advertencias: string[];
+  ordenes: Fila[];
+  ordenes_compra: Fila[];
+  proyeccion: Record<string, number | null>;
+}
+
+export interface PedidoSmartDCA {
+  monto: number;
+  moneda: "ARS" | "USD";
+  usar_divergencia?: boolean;
+  anti_drift?: boolean;
+  anti_drift_pp?: number;
+  modo_unidades: "enteras" | "fracciones";
+  reasignar_vuelto: boolean;
 }
 
 export interface Banda {
@@ -100,12 +167,35 @@ export interface DatosUsuario {
 }
 export const getDatosUsuario = () => pedir<DatosUsuario>("/datos");
 export const abrirCarpeta = () => pedir("/abrir-carpeta", { method: "POST" });
-export const postRebalanceo = (monto: number) =>
+export const postRebalanceo = (monto: number, reasignar_vuelto = false) =>
   pedir<Rebalanceo>("/rebalanceo", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ monto }),
+    body: JSON.stringify({ monto, reasignar_vuelto }),
   });
+
+export const getSenales = (forzar = false) => pedir<Senales>(`/senales${forzar ? "?forzar=true" : ""}`);
+
+export const postSmartDCA = (pedido: PedidoSmartDCA) =>
+  pedir<SmartDCA>("/rebalanceo/smart", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(pedido),
+  });
+
+export interface PendientesDCA {
+  compras: number;
+  fecha: string | null;
+  saldos_usd: Record<string, number>;
+}
+export const getPendientes = () => pedir<PendientesDCA>("/smart/pendientes");
+export const registrarCompraSmart = (monto_ars: number, saldos_usd: Record<string, number>) =>
+  pedir<PendientesDCA>("/smart/pendientes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ monto_ars, saldos_usd }),
+  });
+export const deshacerCompraSmart = () => pedir<PendientesDCA>("/smart/pendientes/ultima", { method: "DELETE" });
 
 export const postBanda = (banda: number, monto_nuevo: number) =>
   pedir<Banda>("/banda", {
@@ -129,6 +219,32 @@ export interface ActivoCfg {
   objetivo_cat: number | null;
   ticker_mercado: string;
   alias: string;
+  modo_dca: "core_fijo" | "smart_tilt";
+  subyacente: string;
+  subyacente_resuelto?: string;
+}
+
+export interface SmartDCACfg {
+  rsi_periodo: number;
+  dd_ventana: number;
+  dd_min_periods: number;
+  div_lb_left: number;
+  div_lb_right: number;
+  div_ventana_dias: number;
+  usar_divergencia: boolean;
+  anti_drift_activo: boolean;
+  anti_drift_umbral_pp: number;
+  umbral_rsi_ganga: number;
+  umbral_dd_ganga: number;
+  mult_ganga: number;
+  umbral_rsi_descuento: number;
+  umbral_dd_descuento: number;
+  mult_descuento: number;
+  umbral_rsi_euforia: number;
+  mult_euforia: number;
+  umbral_rsi_caliente: number;
+  mult_caliente: number;
+  mult_neutral: number;
 }
 
 export interface ManualCfg {
@@ -141,6 +257,9 @@ export interface Config {
   categorias: CategoriaCfg[];
   activos: ActivoCfg[];
   tipos: string[];
+  modos_dca: string[];
+  smart_dca: SmartDCACfg;
+  smart_dca_defaults: SmartDCACfg;
   tolerancia: number;
   ultima_actualizacion: string | null;
   manuales: ManualCfg[];
@@ -155,9 +274,10 @@ const json = (metodo: string, cuerpo: unknown): RequestInit => ({
 });
 
 export const getConfig = () => pedir<Config>("/config");
-export const validarConfig = (c: { categorias: CategoriaCfg[]; activos: ActivoCfg[] }) =>
+export const validarConfig = (c: { categorias: CategoriaCfg[]; activos: ActivoCfg[]; smart_dca?: SmartDCACfg }) =>
   pedir<{ errores: string[] }>("/config/validar", json("POST", c));
-export const guardarConfig = (c: { categorias: CategoriaCfg[]; activos: ActivoCfg[] }) => pedir("/config", json("PUT", c));
+export const guardarConfig = (c: { categorias: CategoriaCfg[]; activos: ActivoCfg[]; smart_dca?: SmartDCACfg }) =>
+  pedir("/config", json("PUT", c));
 export const guardarManuales = (lista: ManualCfg[]) => pedir("/manuales", json("PUT", lista));
 
 // ---------------------------------------------------------------- Rendimiento
@@ -268,6 +388,7 @@ export interface Composicion {
   } | null;
 }
 export interface Objetivo {
+  moneda: "usd" | "ars";
   volatilidad: number | null;
   max_drawdown: number | null;
   advertencias: string[];
@@ -278,7 +399,7 @@ export interface Objetivo {
 export const getRiesgoReal = (rf?: number) => pedir<RiesgoReal>(`/riesgo/real${rf != null ? `?rf=${rf}` : ""}`);
 export const getStress = () => pedir<Stress>("/riesgo/stress");
 export const getComposicion = () => pedir<Composicion>("/riesgo/composicion");
-export const getObjetivo = () => pedir<Objetivo>("/riesgo/objetivo");
+export const getObjetivo = (moneda: "usd" | "ars" = "usd") => pedir<Objetivo>(`/riesgo/objetivo?moneda=${moneda}`);
 
 // ---------------------------------------------------------------- Aportes y dividendos
 export interface Aportes {
@@ -328,6 +449,69 @@ export interface Compras {
 }
 export const getAportes = () => pedir<Aportes>("/aportes");
 export const getCompras = (ticker: string, unidad: "ars" | "usd") => pedir<Compras>(`/aportes/compras?ticker=${encodeURIComponent(ticker)}&unidad=${unidad}`);
+
+export interface BacktestResumen {
+  nombre: string;
+  valor_final_usd: number;
+  capital_aportado_usd: number;
+  ganancia_usd: number;
+  ganancia_pct: number;
+  twr_total: number | null;
+  twr_anual: number | null;
+  tir_anual: number | null;
+  max_drawdown: number | null;
+}
+
+export interface BacktestActivo {
+  ticker: string;
+  modo_dca: "core_fijo" | "smart_tilt";
+  peso_obj_pct: number | null;
+  precio_prom_fijo: number | null;
+  precio_prom_smart: number | null;
+  mejora_costo_pct: number | null;
+  aportado_fijo_usd: number | null;
+  aportado_smart_usd: number | null;
+  unidades_fijo: number | null;
+  unidades_smart: number | null;
+  veces_ganga: number;
+  veces_descuento: number;
+  veces_neutral: number;
+  veces_caliente_euforia: number;
+}
+
+export interface BacktestEvento {
+  fecha: string;
+  aporte_usd: number | null;
+  reasignado_usd: number | null;
+  zonas: string;
+}
+
+export interface BacktestSmart {
+  fechas: string[];
+  capital_usd: (number | null)[];
+  valor_fijo_usd: (number | null)[];
+  valor_smart_usd: (number | null)[];
+  valor_real_usd: (number | null)[] | null;
+  fijo: BacktestResumen;
+  smart: BacktestResumen;
+  ventaja_usd: number | null;
+  ventaja_pct: number | null;
+  por_activo: BacktestActivo[];
+  eventos: BacktestEvento[];
+  usar_divergencia: boolean;
+  anti_drift: boolean;
+  anti_drift_pp: number | null;
+  advertencias: string[];
+}
+
+export const getBacktestSmart = (params?: { usar_divergencia?: boolean; anti_drift?: boolean; anti_drift_pp?: number }) => {
+  const q = new URLSearchParams();
+  if (params?.usar_divergencia != null) q.set("usar_divergencia", String(params.usar_divergencia));
+  if (params?.anti_drift != null) q.set("anti_drift", String(params.anti_drift));
+  if (params?.anti_drift_pp != null) q.set("anti_drift_pp", String(params.anti_drift_pp));
+  const qs = q.toString();
+  return pedir<BacktestSmart>(`/aportes/backtest-smart${qs ? `?${qs}` : ""}`);
+};
 
 // ---------------------------------------------------------------- Metas
 export interface Metas {

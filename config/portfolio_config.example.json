@@ -32,7 +32,8 @@
       "tipo": "CEDEAR",
       "objetivo_pct_categoria": 50.0,
       "fuente_datos": "yfinance",
-      "ticker_yfinance": "SPY.BA"
+      "ticker_yfinance": "SPY.BA",
+      "modo_dca": "core_fijo"
     },
     "QQQ": {
       "nombre": "Invesco QQQ Trust",
@@ -40,7 +41,8 @@
       "tipo": "CEDEAR",
       "objetivo_pct_categoria": 30.0,
       "fuente_datos": "yfinance",
-      "ticker_yfinance": "QQQ.BA"
+      "ticker_yfinance": "QQQ.BA",
+      "modo_dca": "core_fijo"
     },
     "IBIT": {
       "nombre": "iShares Bitcoin Trust (BTC)",
@@ -48,7 +50,8 @@
       "tipo": "CEDEAR",
       "objetivo_pct_categoria": 20.0,
       "fuente_datos": "yfinance",
-      "ticker_yfinance": "IBIT.BA"
+      "ticker_yfinance": "IBIT.BA",
+      "modo_dca": "smart_tilt"
     },
     "AAPL": {
       "nombre": "Apple Inc.",
@@ -56,7 +59,8 @@
       "tipo": "CEDEAR",
       "objetivo_pct_categoria": 35.0,
       "fuente_datos": "yfinance",
-      "ticker_yfinance": "AAPL.BA"
+      "ticker_yfinance": "AAPL.BA",
+      "modo_dca": "smart_tilt"
     },
     "MELI": {
       "nombre": "MercadoLibre Inc.",
@@ -64,7 +68,8 @@
       "tipo": "CEDEAR",
       "objetivo_pct_categoria": 35.0,
       "fuente_datos": "yfinance",
-      "ticker_yfinance": "MELI.BA"
+      "ticker_yfinance": "MELI.BA",
+      "modo_dca": "smart_tilt"
     },
     "NVDA": {
       "nombre": "NVIDIA Corporation",
@@ -72,7 +77,8 @@
       "tipo": "CEDEAR",
       "objetivo_pct_categoria": 30.0,
       "fuente_datos": "yfinance",
-      "ticker_yfinance": "NVDA.BA"
+      "ticker_yfinance": "NVDA.BA",
+      "modo_dca": "smart_tilt"
     }
   }
 }

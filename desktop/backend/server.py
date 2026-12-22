@@ -32,18 +32,26 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 from pydantic import BaseModel, Field  # noqa: E402
 
 from core.config_manager import (  # noqa: E402
+    MODOS_DCA,
+    SMART_DCA_DEFAULTS,
     TIPOS_ACTIVO,
     TOLERANCIA_PCT,
     ConfigError,
     get_benchmark_tickers,
+    get_modo_dca,
+    get_smart_dca_params,
     get_target_by_ticker,
     guardar_desde_editor,
     load_config,
     validar_dataframes_editor,
 )
+from core.smart_dca import calcular_smart_dca, obtener_senales_tecnicas  # noqa: E402
+from core.splits import ajustar_por_splits, descontar_manuales_de_split, obtener_splits  # noqa: E402
+from core.subyacentes import resolver_subyacente_usd  # noqa: E402
 from core.csv_parser import CsvParserError, parsear_movimientos, usando_demo  # noqa: E402
 from core.historical_curve import HistoricalCurveError, calcular_curva_historica  # noqa: E402
-from core.holdings import TICKER_CASH, calcular_tenencia_actual  # noqa: E402
+from core.dca_pendientes import PendientesError, cargar_compras, deshacer_ultima, registrar_compra, saldos_vigentes  # noqa: E402
+from core.holdings import TICKER_CASH, agregar_pnl_usd, calcular_tenencia_actual  # noqa: E402
 from core.manual_holdings import (  # noqa: E402
     CATEGORIA_FUERA_DE_OBJETIVO,
     ManualHoldingsError,
@@ -64,6 +72,7 @@ from core.diario import ACCIONES, REFERENCIA, DiarioError, cargar_diario, elimin
 from core.metas import ESCENARIOS  # noqa: E402
 from core.rutas import CONFIG_DIR, DATA_ROOT, MOVIMIENTOS_DIR  # noqa: E402
 from core.analytics import AnalyticsError, calcular_analitica_riesgo  # noqa: E402
+from core.backtest_dca import BacktestError  # noqa: E402
 from core.market_extras import obtener_perfiles  # noqa: E402
 from core.rebalancer import (  # noqa: E402
     BANDA_TOLERANCIA_PCT_DEFAULT,
@@ -131,8 +140,20 @@ def _config() -> dict:
     return cacheado("config", 5, load_config)
 
 
+def _movimientos_y_splits() -> tuple:
+    """(movimientos en nominales de hoy, nominales que agrego cada split, avisos)."""
+
+    def cargar() -> tuple:
+        crudos = parsear_movimientos()
+        datos, avisos = obtener_splits(crudos)
+        ajustados, agregados, avisos_split = ajustar_por_splits(crudos, datos)
+        return ajustados, agregados, avisos + avisos_split
+
+    return cacheado("movimientos", 300, cargar)
+
+
 def _movimientos() -> pd.DataFrame:
-    return cacheado("movimientos", 300, parsear_movimientos)
+    return _movimientos_y_splits()[0]
 
 
 def _base() -> dict:
@@ -140,11 +161,12 @@ def _base() -> dict:
 
     def calcular() -> dict:
         config = _config()
-        movimientos = _movimientos()
+        movimientos, agregados_split, avisos_split = _movimientos_y_splits()
+        ccl_hist, _, _ = _macro()
         # La clave incluye los tickers configurados: si agregas un activo, se cotiza.
         firma = str(sorted((t, d.get("ticker_yfinance"), d.get("alias_ticker")) for t, d in config["activos"].items()))
         cotizaciones = cacheado("cotizaciones:" + firma, 60, lambda: obtener_cotizaciones(config))
-        avisos: list[str] = []
+        avisos: list[str] = list(avisos_split)
         if usando_demo():
             avisos.append(f"Estás viendo datos de demostración. Para ver tu cartera, poné los CSV de movimientos de tu broker en {MOVIMIENTOS_DIR} (Configuración → Tus datos).")
         try:
@@ -157,9 +179,12 @@ def _base() -> dict:
         except ManualHoldingsError as e:
             manuales = []
             avisos.append(f"Tenencias manuales no disponibles ({e}).")
+        manuales, avisos_manuales = descontar_manuales_de_split(manuales, agregados_split)
+        avisos += avisos_manuales
         holdings = calcular_tenencia_actual(
-            config=config, movimientos=movimientos, cotizaciones=cotizaciones, tenencias_manuales=manuales
+            config=config, movimientos=movimientos, cotizaciones=cotizaciones, tenencias_manuales=manuales, ccl_hist=ccl_hist
         )
+        holdings = agregar_pnl_usd(holdings, movimientos, ccl_hist, ccl)
         # CASH (dividendos) no tiene cotizacion por diseno: no es un aviso.
         sin_precio = holdings[holdings["Precio Actual"].isna() & (holdings["Ticker"] != TICKER_CASH)]["Ticker"].tolist()
         if sin_precio:
@@ -174,6 +199,25 @@ def _curva():
     benchmarks = get_benchmark_tickers(config)
     clave = "curva:" + "|".join(f"{b['ticker']}={b['label']}" for b in benchmarks)
     return cacheado(clave, 3600, lambda: calcular_curva_historica(_movimientos(), benchmarks=benchmarks))
+
+
+def _senales(forzar_refresh: bool = False):
+    config = _config()
+    params = get_smart_dca_params(config)
+    firma = json.dumps(
+        {
+            "activos": {
+                t: (d.get("ticker_yfinance"), d.get("ticker_subyacente"), get_modo_dca(t, config))
+                for t, d in sorted(config.get("activos", {}).items())
+            },
+            "smart": params,
+        },
+        sort_keys=True,
+    )
+    clave = "senales:" + firma
+    if forzar_refresh:
+        _cache.pop(clave, None)
+    return cacheado(clave, 1800, lambda: obtener_senales_tecnicas(config, forzar_refresh=forzar_refresh))
 
 
 # ---------------------------------------------------------------------------
@@ -238,22 +282,16 @@ def panel() -> dict:
     valor_ars = float(holdings["Valor ARS"].sum(skipna=True))
     valor_usd = valor_ars / ccl if ccl else None
 
-    # P&L acumulado y peor brecha (misma logica que la pestana Panel de app.py)
-    pnl_pct = brecha_pct = None
-    brecha_fecha = None
+    # Ganancia y peor brecha vs. lo aportado, en cada moneda (mismos numeros que Rendimiento)
+    resultado: dict = {"usd": None, "ars": None}
     try:
         curva = _curva()
     except HistoricalCurveError as e:
         curva = None
         avisos.append(f"Curva historica no disponible: {e}")
     if curva is not None and len(curva.valor_ars):
-        ultimo_cap = curva.capital_invertido_ars.iloc[-1]
-        if ultimo_cap:
-            pnl_pct = (curva.valor_ars.iloc[-1] / ultimo_cap - 1) * 100
-        valido = curva.capital_invertido_ars > 0
-        if valido.any():
-            b = (curva.valor_ars[valido] - curva.capital_invertido_ars[valido]) / curva.capital_invertido_ars[valido] * 100
-            brecha_pct, brecha_fecha = float(b.min()), b.idxmin().strftime("%Y-%m-%d")
+        res = rend.resumenes(curva, rend.factores(_macro()[0], None, curva.valor_ars.index))
+        resultado = {u: rend.resultado_vs_aportado(res[u]) if u in res else None for u in ("usd", "ars")}
 
     # Variacion de la ultima rueda
     var = {"ars": None, "pct": None, "fecha": None, "suben": [], "bajan": []}
@@ -293,9 +331,7 @@ def panel() -> dict:
         "kpis": {
             "valor_ars": valor_ars,
             "valor_usd": valor_usd,
-            "pnl_pct": _num(pnl_pct),
-            "brecha_pct": _num(brecha_pct),
-            "brecha_fecha": brecha_fecha,
+            "resultado": resultado,
             "variacion": var,
         },
         "meta": meta,
@@ -319,19 +355,27 @@ def curva() -> dict:
         "valor": [_num(x) for x in c.valor_ars.values],
         "capital": [_num(x) for x in c.capital_invertido_ars.values],
         "benchmarks": {lbl: [_num(x) for x in s.values] for lbl, s in c.valores_benchmark.items()},
+        "usd": rend.curva_en_usd(c, _macro()[0]),
         "advertencias": c.advertencias,
     }
 
 
 class PedidoRebalanceo(BaseModel):
     monto: float = Field(ge=0)
+    reasignar_vuelto: bool = False
 
 
 @app.post("/api/rebalanceo")
 def rebalanceo(pedido: PedidoRebalanceo) -> dict:
     base = _base()
     try:
-        r = calcular_rebalanceo(base["holdings"], base["config"], monto_x=pedido.monto, dolar_ccl=base["ccl"])
+        r = calcular_rebalanceo(
+            base["holdings"],
+            base["config"],
+            monto_x=pedido.monto,
+            dolar_ccl=base["ccl"],
+            reasignar_vuelto=pedido.reasignar_vuelto,
+        )
     except RebalancerError as e:
         raise HTTPException(400, str(e))
     ordenes = r.ordenes[r.ordenes["Monto a Invertir ARS"] > 0]
@@ -347,6 +391,146 @@ def rebalanceo(pedido: PedidoRebalanceo) -> dict:
             str(t): _num(m) for t, m in r.ordenes.set_index("Ticker")["Monto a Invertir ARS"].items()
         },
     }
+
+
+def _serializar_senal(s) -> dict:
+    return {
+        "ticker": s.ticker,
+        "subyacente": s.subyacente,
+        "modo_dca": s.modo_dca,
+        "precio_usd": _num(s.precio_usd),
+        "fecha_datos": s.fecha_datos,
+        "velas": s.velas,
+        "rsi_14": _num(s.rsi_14),
+        "dd_60d_pct": _num(s.dd_60d_pct),
+        "sma_50": _num(s.sma_50),
+        "dist_sma_50_pct": _num(s.dist_sma_50_pct),
+        "sma_200": _num(s.sma_200),
+        "dist_sma_200_pct": _num(s.dist_sma_200_pct),
+        "div_alcista_activa": bool(s.div_alcista_activa),
+        "ultima_div_fecha": s.ultima_div_fecha,
+        "dias_desde_div": s.dias_desde_div,
+        "zona": s.zona,
+        "multiplicador": _num(s.multiplicador),
+        "advertencia": s.advertencia,
+    }
+
+
+@app.get("/api/senales")
+def senales_get(forzar: bool = False) -> dict:
+    try:
+        res = _senales(forzar_refresh=forzar)
+    except ConfigError as e:
+        raise HTTPException(500, f"Error de configuracion: {e}")
+    lista = [_serializar_senal(s) for s in res.senales.values()]
+    return {
+        "actualizado": res.actualizado,
+        "advertencias": res.advertencias,
+        "por_ticker": {item["ticker"]: item for item in lista},
+        "lista": lista,
+    }
+
+
+class PedidoSmartDCA(BaseModel):
+    monto: float = Field(gt=0)
+    moneda: str = "ARS"
+    usar_divergencia: Optional[bool] = None
+    anti_drift: Optional[bool] = None
+    anti_drift_pp: Optional[float] = Field(default=None, ge=0, le=50)
+    modo_unidades: str = "enteras"
+    reasignar_vuelto: bool = True
+
+
+@app.post("/api/rebalanceo/smart")
+def rebalanceo_smart(pedido: PedidoSmartDCA) -> dict:
+    base = _base()
+    res_senales = _senales()
+    try:
+        pendientes = saldos_vigentes()
+    except PendientesError as e:
+        raise HTTPException(500, str(e))
+    try:
+        r = calcular_smart_dca(
+            base["holdings"],
+            base["config"],
+            monto=pedido.monto,
+            senales=res_senales.senales,
+            dolar_ccl=base["ccl"],
+            moneda_entrada=pedido.moneda,
+            usar_divergencia=pedido.usar_divergencia,
+            anti_drift=pedido.anti_drift,
+            anti_drift_pp=pedido.anti_drift_pp,
+            modo_unidades=pedido.modo_unidades,
+            reasignar_vuelto=pedido.reasignar_vuelto,
+            pendientes_usd=pendientes,
+        )
+    except RebalancerError as e:
+        raise HTTPException(400, str(e))
+    ordenes_compra = r.ordenes[r.ordenes["Monto a Invertir ARS"] > 0]
+    advertencias = list(r.advertencias)
+    for adv in res_senales.advertencias:
+        if adv not in advertencias:
+            advertencias.append(adv)
+    return {
+        "monto_ars": r.monto_ars,
+        "monto_usd": _num(r.monto_usd),
+        "moneda_entrada": r.moneda_entrada,
+        "modo_unidades": r.modo_unidades,
+        "usar_divergencia": r.usar_divergencia,
+        "anti_drift": r.anti_drift,
+        "anti_drift_pp": r.anti_drift_pp,
+        "reasignar_vuelto": r.reasignar_vuelto,
+        "asignado": r.monto_total_asignado,
+        "comision": r.comision_total_estimada,
+        "costo_total": r.costo_total_estimado,
+        "vuelto": r.vuelto_total,
+        "ccl": _num(r.dolar_ccl),
+        "advertencias": advertencias,
+        "ordenes": _registros(r.ordenes),
+        "ordenes_compra": _registros(ordenes_compra),
+        "proyeccion": {
+            str(t): _num(m) for t, m in r.ordenes.set_index("Ticker")["Monto a Invertir ARS"].items()
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
+# Pendientes del Smart DCA: lo que no se pudo comprar por usar CEDEARs enteros
+# ---------------------------------------------------------------------------
+def _pendientes_json() -> dict:
+    compras = cargar_compras()
+    return {"compras": len(compras), "fecha": compras[-1]["fecha"] if compras else None, "saldos_usd": saldos_vigentes()}
+
+
+@app.get("/api/smart/pendientes")
+def pendientes_get() -> dict:
+    try:
+        return _pendientes_json()
+    except PendientesError as e:
+        raise HTTPException(500, str(e))
+
+
+class CompraSmartIn(BaseModel):
+    monto_ars: float = Field(gt=0)
+    saldos_usd: Dict[str, float]
+
+
+@app.post("/api/smart/pendientes")
+def pendientes_registrar(x: CompraSmartIn) -> dict:
+    try:
+        registrar_compra(x.monto_ars, x.saldos_usd)
+        return _pendientes_json()
+    except PendientesError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/smart/pendientes/ultima")
+def pendientes_deshacer() -> dict:
+    try:
+        deshacer_ultima()
+        return _pendientes_json()
+    except PendientesError as e:
+        raise HTTPException(400, str(e))
 
 
 class PedidoBanda(BaseModel):
@@ -403,15 +587,18 @@ class ActivoIn(BaseModel):
     objetivo_cat: Optional[float] = None
     ticker_mercado: str = ""
     alias: str = ""
+    modo_dca: str = ""
+    subyacente: str = ""
 
 
 class ConfigIn(BaseModel):
     categorias: list[CategoriaIn]
     activos: list[ActivoIn]
+    smart_dca: Optional[Dict[str, Any]] = None
 
 
 def _dataframes(c: ConfigIn) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Arma las grillas con las MISMAS columnas que el editor de app.py,
+    """Arma las grillas con las MISMAS columnas que el editor de config_manager,
     asi validar_dataframes_editor / guardar_desde_editor se usan tal cual."""
     df_cat = pd.DataFrame(
         [{"Categoria": x.nombre, "% Objetivo Total": x.objetivo, "Descripcion": x.descripcion} for x in c.categorias],
@@ -427,10 +614,22 @@ def _dataframes(c: ConfigIn) -> tuple[pd.DataFrame, pd.DataFrame]:
                 "% Objetivo en Categoria": x.objetivo_cat,
                 "Ticker de Mercado": x.ticker_mercado,
                 "Ticker Alias (opcional)": x.alias,
+                "Modo DCA": x.modo_dca,
+                "Subyacente USD (opcional)": x.subyacente,
             }
             for x in c.activos
         ],
-        columns=["Ticker", "Nombre", "Categoria", "Tipo", "% Objetivo en Categoria", "Ticker de Mercado", "Ticker Alias (opcional)"],
+        columns=[
+            "Ticker",
+            "Nombre",
+            "Categoria",
+            "Tipo",
+            "% Objetivo en Categoria",
+            "Ticker de Mercado",
+            "Ticker Alias (opcional)",
+            "Modo DCA",
+            "Subyacente USD (opcional)",
+        ],
     )
     return df_cat, df_act
 
@@ -473,10 +672,16 @@ def config_get() -> dict:
                 "objetivo_cat": _num(d.get("objetivo_pct_categoria", 0)),
                 "ticker_mercado": d.get("ticker_yfinance") or "",
                 "alias": d.get("alias_ticker", "") or "",
+                "modo_dca": get_modo_dca(t, config),
+                "subyacente": d.get("ticker_subyacente", "") or "",
+                "subyacente_resuelto": resolver_subyacente_usd(t, config) or "",
             }
             for t, d in config["activos"].items()
         ],
         "tipos": TIPOS_ACTIVO,
+        "modos_dca": MODOS_DCA,
+        "smart_dca": get_smart_dca_params(config),
+        "smart_dca_defaults": SMART_DCA_DEFAULTS,
         "tolerancia": TOLERANCIA_PCT,
         "ultima_actualizacion": config.get("meta", {}).get("ultima_actualizacion"),
         "manuales": [
@@ -498,7 +703,7 @@ def config_guardar(c: ConfigIn) -> dict:
     df_cat, df_act = _dataframes(c)
     try:
         meta = load_config().get("meta")
-        guardar_desde_editor(df_cat, df_act, meta_original=meta)
+        guardar_desde_editor(df_cat, df_act, meta_original=meta, smart_dca=c.smart_dca)
     except ConfigError as e:
         raise HTTPException(400, str(e))
     _invalidar_datos()
@@ -606,6 +811,7 @@ def _precalentar() -> None:
     pantalla ya encuentra los datos listos."""
     try:
         _base()
+        _senales()
         _curva()
         _macro()
     except Exception as e:  # noqa: BLE001 - el error real se ve al pedir el endpoint
@@ -649,10 +855,13 @@ def riesgo_composicion() -> dict:
 
 
 @app.get("/api/riesgo/objetivo")
-def riesgo_objetivo() -> dict:
+def riesgo_objetivo(moneda: str = "usd") -> dict:
+    moneda_norm = str(moneda or "usd").strip().lower()
+    if moneda_norm not in ("usd", "ars"):
+        raise HTTPException(400, "moneda debe ser 'usd' o 'ars'.")
     config = _config()
     try:
-        a = cacheado("analitica", 3600, lambda: calcular_analitica_riesgo(config))
+        a = cacheado(f"analitica:{moneda_norm}", 3600, lambda: calcular_analitica_riesgo(config, moneda=moneda_norm))
     except AnalyticsError as e:
         raise HTTPException(500, f"No se pudo calcular la analítica de riesgo: {e}")
     return riesgo.objetivo(a)
@@ -690,6 +899,50 @@ def aportes_compras(ticker: str, unidad: str = "ars") -> dict:
         raise HTTPException(404, f"No hay precio histórico para {ticker}.")
     ccl_hist, _, _ = _macro()
     return aportes_mod.compras(_movimientos(), curva_, ccl_hist, ticker, unidad)
+
+
+@app.get("/api/aportes/backtest-smart")
+def aportes_backtest_smart(
+    usar_divergencia: Optional[bool] = None,
+    anti_drift: Optional[bool] = None,
+    anti_drift_pp: Optional[float] = None,
+) -> dict:
+    config = _config()
+    movimientos = _movimientos()
+    ccl_hist, _, _ = _macro()
+    try:
+        curva_ = _curva()
+    except HistoricalCurveError:
+        curva_ = None
+    firma = json.dumps(
+        {
+            "activos": {
+                t: (d.get("ticker_yfinance"), d.get("ticker_subyacente"), get_modo_dca(t, config), get_target_by_ticker(config).get(t))
+                for t, d in sorted(config.get("activos", {}).items())
+            },
+            "smart": get_smart_dca_params(config),
+            "div": usar_divergencia,
+            "ad": anti_drift,
+            "ad_pp": anti_drift_pp,
+        },
+        sort_keys=True,
+    )
+    try:
+        return cacheado(
+            "backtest:" + firma,
+            3600,
+            lambda: aportes_mod.backtest_smart(
+                movimientos,
+                config,
+                ccl_hist,
+                curva_,
+                usar_divergencia=usar_divergencia,
+                anti_drift=anti_drift,
+                anti_drift_pp=anti_drift_pp,
+            ),
+        )
+    except BacktestError as e:
+        raise HTTPException(400, str(e))
 
 
 # ---------------------------------------------------------------------------

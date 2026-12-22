@@ -10,6 +10,7 @@ config/ui_prefs.json
 config/diseno_escritorio.json
 data/manual_holdings.json
 data/diario.json
+data/dca_pendientes.json
 
 # Secrets
 .env
@@ -28,6 +29,8 @@ data/cache/*
 
 # Machine-specific build settings (e.g. a custom Rust target dir)
 desktop/app/src-tauri/.cargo/
+# A built copy of the app placed in the project folder
+/*.exe
 # Packaged Python engine (built by desktop/scripts/build_engine.py)
 desktop/app/src-tauri/engine-dist/ipt-engine/*
 !desktop/app/src-tauri/engine-dist/ipt-engine/README.md

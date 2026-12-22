@@ -60,6 +60,7 @@ import yfinance as yf
 from yfinance.exceptions import YFRateLimitError
 
 from core.config_manager import get_target_by_ticker, load_config
+from core.subyacentes import descargar_ohlcv_usd, resolver_subyacente_usd
 # Timeout de red explicito (mismo criterio que core/market_data.py, ver
 # su docstring "Timeouts de red"): sin esto, una conexion de yfinance
 # colgada podia bloquear la sesion de Streamlit indefinidamente al
@@ -110,6 +111,7 @@ class ResultadoAnalitica:
     tickers_incluidos: List[str]
     tickers_sin_datos: List[str] = field(default_factory=list)
     advertencias: List[str] = field(default_factory=list)
+    moneda: str = "ars"
 
 
 # ---------------------------------------------------------------------------
@@ -159,8 +161,60 @@ def _descargar_uno(simbolo: str, periodo: str) -> Optional[pd.Series]:
         return None
 
 
+def _descargar_precios_historicos_usd(
+    config: dict, periodo: str = PERIODO_DEFAULT
+) -> Tuple[pd.DataFrame, Dict[str, str], List[str], List[str]]:
+    """
+    Descarga los cierres diarios ajustados del subyacente en USD para cada
+    activo de la config, reutilizando el cache OHLCV en disco de
+    core/subyacentes.py. Elimina el ruido comun del dolar CCL.
+    """
+    mapa_usd: Dict[str, str] = {}
+    tickers_sin_datos: List[str] = []
+    for ticker in config.get("activos", {}):
+        sub = resolver_subyacente_usd(ticker, config)
+        if sub:
+            mapa_usd[ticker] = sub
+        else:
+            tickers_sin_datos.append(ticker)
+
+    if not mapa_usd:
+        raise AnalyticsError("La configuracion no tiene ningun activo con subyacente USD resoluble.")
+
+    periodo_descarga = "18mo" if periodo == "1y" else periodo
+    ohlcv, adv_descarga = descargar_ohlcv_usd(list(mapa_usd.values()), periodo=periodo_descarga)
+
+    columnas: Dict[str, pd.Series] = {}
+    for ticker, simbolo in mapa_usd.items():
+        df_sym = ohlcv.get(simbolo)
+        if df_sym is None or df_sym.empty or "Close" not in df_sym.columns:
+            tickers_sin_datos.append(ticker)
+            continue
+        serie = df_sym["Close"].dropna()
+        if periodo == "1y" and not serie.empty:
+            corte = serie.index.max() - pd.Timedelta(days=365)
+            serie = serie[serie.index >= corte]
+        if len(serie) < MIN_DIAS_HISTORICO_ANALITICA:
+            tickers_sin_datos.append(ticker)
+        else:
+            columnas[ticker] = serie
+
+    if not columnas:
+        raise AnalyticsError(
+            "No se pudo descargar el historico USD de NINGUN activo. Revisa tu conexion a internet."
+        )
+
+    precios = pd.DataFrame(columnas).sort_index()
+    precios = precios.ffill().dropna(how="any")
+    if precios.empty:
+        raise AnalyticsError(
+            "Los activos descargados en USD no tienen NINGUNA fecha en comun (revisa el periodo elegido)."
+        )
+    return precios, mapa_usd, tickers_sin_datos, adv_descarga
+
+
 def descargar_precios_historicos(
-    config: Optional[dict] = None, periodo: str = PERIODO_DEFAULT
+    config: Optional[dict] = None, periodo: str = PERIODO_DEFAULT, moneda: str = "ars"
 ) -> Tuple[pd.DataFrame, Dict[str, str], List[str]]:
     """
     Descarga el 'Adj Close' diario de TODOS los activos de la config
@@ -209,6 +263,10 @@ def descargar_precios_historicos(
     core/market_data.py y core/historical_curve.py).
     """
     config = config or load_config()
+    moneda_norm = str(moneda or "ars").strip().lower()
+    if moneda_norm == "usd":
+        precios, mapa_usd, sin_datos, _ = _descargar_precios_historicos_usd(config, periodo)
+        return precios, mapa_usd, sin_datos
 
     mapa_yf: Dict[str, str] = {}
     tickers_sin_datos: List[str] = []
@@ -279,7 +337,7 @@ def descargar_precios_historicos(
             simbolo.upper().endswith(".BA")
             and (serie is None or len(serie) < MIN_DIAS_HISTORICO_ANALITICA)
         ):
-            simbolo_subyacente = simbolo[: -len(".BA")]
+            simbolo_subyacente = resolver_subyacente_usd(ticker, config) or simbolo[: -len(".BA")]
             serie_subyacente = _descargar_uno(simbolo_subyacente, periodo)
             if serie_subyacente is not None and len(serie_subyacente) >= MIN_DIAS_HISTORICO_ANALITICA:
                 print(
@@ -427,11 +485,19 @@ def calcular_metricas_portafolio(
 # Punto de entrada: corre todo el pipeline
 # ---------------------------------------------------------------------------
 def calcular_analitica_riesgo(
-    config: Optional[dict] = None, periodo: str = PERIODO_DEFAULT
+    config: Optional[dict] = None, periodo: str = PERIODO_DEFAULT, moneda: str = "ars"
 ) -> ResultadoAnalitica:
     config = config or load_config()
+    moneda_norm = str(moneda or "ars").strip().lower()
+    if moneda_norm not in ("ars", "usd"):
+        raise AnalyticsError("La moneda de analitica debe ser 'ars' o 'usd'.")
 
-    precios, mapa_yf, tickers_sin_datos = descargar_precios_historicos(config, periodo)
+    adv_extra: List[str] = []
+    if moneda_norm == "usd":
+        precios, mapa_yf, tickers_sin_datos, adv_extra = _descargar_precios_historicos_usd(config, periodo)
+    else:
+        precios, mapa_yf, tickers_sin_datos = descargar_precios_historicos(config, periodo, moneda="ars")
+
     rendimientos = calcular_rendimientos_diarios(precios)
 
     matriz_correlacion = calcular_matriz_correlacion(rendimientos)
@@ -440,36 +506,30 @@ def calcular_analitica_riesgo(
 
     pesos = get_target_by_ticker(config)
     vol_portafolio, dd_portafolio, advertencias = calcular_metricas_portafolio(rendimientos, pesos)
+    advertencias.extend(adv_extra)
 
     if tickers_sin_datos:
         advertencias.append(
             f"Sin historico suficiente en yfinance para: {', '.join(sorted(tickers_sin_datos))} "
-            f"(sin datos, o menos de {MIN_DIAS_HISTORICO_ANALITICA} dias, ni siquiera via el proxy "
-            "subyacente -- tipico de un CEDEAR recien listado en BYMA). Quedan afuera de la matriz "
-            "de correlacion y de las metricas de riesgo para no recortar la ventana comun de "
-            "analisis de los demas activos."
+            f"(sin datos, o menos de {MIN_DIAS_HISTORICO_ANALITICA} dias"
+            + (" en USD)." if moneda_norm == "usd" else ", ni siquiera via el proxy subyacente -- tipico de un CEDEAR recien listado en BYMA).")
+            + " Quedan afuera de la matriz de correlacion y de las metricas de riesgo para no recortar la ventana comun de analisis de los demas activos."
         )
 
-    # v7.x -- Proxy al subyacente (ver descargar_precios_historicos): si
-    # el simbolo REALMENTE usado (mapa_yf) no coincide con el
-    # "ticker_yfinance" configurado (siempre con sufijo ".BA" para un
-    # CEDEAR), es porque el CEDEAR no tenia historico suficiente y se
-    # sustituyo por el subyacente en USD -- se avisa aparte porque
-    # cambia la base de calculo (sin el efecto del dolar CCL) respecto
-    # al resto de los CEDEARs.
-    tickers_con_proxy_subyacente = sorted(
-        ticker
-        for ticker, simbolo_usado in mapa_yf.items()
-        if config["activos"].get(ticker, {}).get("fuente_datos") == "yfinance"
-        and simbolo_usado != config["activos"][ticker].get("ticker_yfinance")
-    )
-    if tickers_con_proxy_subyacente:
-        advertencias.append(
-            f"{', '.join(tickers_con_proxy_subyacente)}: el CEDEAR (.BA) tiene muy poco historico "
-            "en yfinance (tipico de un listado reciente en BYMA) -- se uso el ticker subyacente en "
-            "USD como proxy. A diferencia del resto de los CEDEARs, la volatilidad/correlacion de "
-            "estos activos NO incluye el efecto del dolar CCL."
+    if moneda_norm == "ars":
+        tickers_con_proxy_subyacente = sorted(
+            ticker
+            for ticker, simbolo_usado in mapa_yf.items()
+            if config["activos"].get(ticker, {}).get("fuente_datos") == "yfinance"
+            and simbolo_usado != config["activos"][ticker].get("ticker_yfinance")
         )
+        if tickers_con_proxy_subyacente:
+            advertencias.append(
+                f"{', '.join(tickers_con_proxy_subyacente)}: el CEDEAR (.BA) tiene muy poco historico "
+                "en yfinance (tipico de un listado reciente en BYMA) -- se uso el ticker subyacente en "
+                "USD como proxy. A diferencia del resto de los CEDEARs, la volatilidad/correlacion de "
+                "estos activos NO incluye el efecto del dolar CCL."
+            )
 
     return ResultadoAnalitica(
         precios=precios,
@@ -482,6 +542,7 @@ def calcular_analitica_riesgo(
         tickers_incluidos=list(precios.columns),
         tickers_sin_datos=sorted(set(tickers_sin_datos)),
         advertencias=advertencias,
+        moneda=moneda_norm,
     )
 
 

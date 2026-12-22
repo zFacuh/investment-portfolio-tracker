@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
 import type { EChartsOption } from "echarts";
-import { getAportes, getCompras, type Aportes } from "../../api";
+import { getAportes, getBacktestSmart, getCompras, type Aportes, type BacktestActivo } from "../../api";
+import { lineasTiempo, type Linea } from "../../components/graficos";
 import { Grafico } from "../../components/Grafico";
-import { Card, MiniKpi, Segmento } from "../../components/ui";
+import { Avisos, Card, MiniKpi, Segmento, Signo, Tabla, Ticker, type Columna } from "../../components/ui";
 import { useDatos } from "../../components/useDatos";
-import { dinero, num } from "../../format";
+import { dinero, fecha, num, pct, usd } from "../../format";
 import { locale, t, tm } from "../../i18n";
 import { alfa, tooltipBase, useTema, type ColoresGrafico } from "../../theme/tema";
 import "./aportes.css";
@@ -46,6 +47,7 @@ export function AportesTab({ version }: { version: number }) {
   return (
     <>
       <TusAportes a={datos.aportes} />
+      <BacktestSmart version={version} />
       <Dividendos d={datos.dividendos} />
       <TusCompras tickers={datos.tickers_operados} enUsd={datos.aportes.en_usd} version={version} />
     </>
@@ -247,6 +249,181 @@ function TusCompras({ tickers, enUsd, version }: { tickers: string[]; enUsd: boo
       <div className="cfg-nota faint">
         {t("El tamaño de cada triángulo es proporcional a la cantidad operada. En dólares se saca el efecto del CCL: para un CEDEAR muestra si elegiste bien el momento del activo en sí.")}
       </div>
+    </Card>
+  );
+}
+
+// ------------------------------------------------------------------ Backtest Smart DCA
+function BacktestSmart({ version }: { version: number }) {
+  const { colores: c } = useTema();
+  const [usarDiv, setUsarDiv] = useState(true);
+  const [antiDrift, setAntiDrift] = useState(false);
+  const [antiDriftPp, setAntiDriftPp] = useState(5);
+
+  const { datos, error, cargando } = useDatos(
+    () => getBacktestSmart({ usar_divergencia: usarDiv, anti_drift: antiDrift, anti_drift_pp: antiDriftPp }),
+    [usarDiv, antiDrift, antiDriftPp, version],
+  );
+
+  const opcion = useMemo<EChartsOption | null>(() => {
+    if (!datos || !datos.fechas.length) return null;
+    const lineas: Linea[] = [
+      { nombre: t("Smart Tilt"), serie: { fechas: datos.fechas, valores: datos.valor_smart_usd }, color: c.accent, ancho: 2.2 },
+      { nombre: t("DCA Fijo"), serie: { fechas: datos.fechas, valores: datos.valor_fijo_usd }, color: c.muted, ancho: 1.7 },
+      { nombre: t("Capital aportado"), serie: { fechas: datos.fechas, valores: datos.capital_usd }, color: c.capital, tipo: "dashed" as const, ancho: 1.3 },
+    ];
+    if (datos.valor_real_usd) {
+      lineas.push({
+        nombre: t("Tu cartera real (USD)"),
+        serie: { fechas: datos.fechas, valores: datos.valor_real_usd },
+        color: c.pos,
+        tipo: "dotted" as const,
+        ancho: 1.5,
+        oculta: true,
+      });
+    }
+    return lineasTiempo(c, lineas, {
+      formato: (v) => usd(v, 0),
+      eje: compacto("US$ "),
+    });
+  }, [datos, c]);
+
+  const colsActivo: Columna<BacktestActivo>[] = [
+    { id: "tk", nombre: "Activo", render: (a) => <Ticker t={a.ticker} />, orden: (a) => a.ticker },
+    { id: "modo", nombre: "Bloque", render: (a) => <span className="faint">{a.modo_dca === "core_fijo" ? t("Core fijo") : t("Smart tilt")}</span> },
+    { id: "pf", nombre: "Prom. Fijo", render: (a) => (a.precio_prom_fijo != null ? usd(a.precio_prom_fijo, 2) : "—"), orden: (a) => a.precio_prom_fijo, der: true },
+    { id: "ps", nombre: "Prom. Smart", render: (a) => (a.precio_prom_smart != null ? usd(a.precio_prom_smart, 2) : "—"), orden: (a) => a.precio_prom_smart, der: true },
+    {
+      id: "mej",
+      nombre: "Mejora costo",
+      render: (a) => (a.mejora_costo_pct != null ? <Signo v={-a.mejora_costo_pct} txt={pct(a.mejora_costo_pct, 2, true)} /> : "—"),
+      orden: (a) => a.mejora_costo_pct,
+      der: true,
+    },
+    { id: "af", nombre: "Aportado Fijo", render: (a) => usd(a.aportado_fijo_usd, 0), orden: (a) => a.aportado_fijo_usd, der: true },
+    { id: "as", nombre: "Aportado Smart", render: (a) => usd(a.aportado_smart_usd, 0), orden: (a) => a.aportado_smart_usd, der: true },
+    {
+      id: "zonas",
+      nombre: "Zonas (G / D / C+E)",
+      render: (a) =>
+        a.modo_dca === "core_fijo" ? (
+          <span className="faint">—</span>
+        ) : (
+          <span className="num">
+            {a.veces_ganga} / {a.veces_descuento} / {a.veces_caliente_euforia}
+          </span>
+        ),
+      der: true,
+    },
+  ];
+
+  return (
+    <Card
+      titulo="Backtest: DCA Fijo vs. Smart Tilt"
+      sub="Tus mismos aportes reales (en USD), simulados sin sesgo de futuro"
+      acciones={
+        <div className="compras-ctrl">
+          {cargando && <div className="spinner chico" />}
+          <label className="smart-check">
+            <input type="checkbox" checked={usarDiv} onChange={(e) => setUsarDiv(e.target.checked)} />
+            <span>{t("Boost divergencia")}</span>
+          </label>
+          <label className="smart-check">
+            <input type="checkbox" checked={antiDrift} onChange={(e) => setAntiDrift(e.target.checked)} />
+            <span>{t("Anti-Drift")}</span>
+            {antiDrift && (
+              <>
+                <input
+                  type="number"
+                  className="smart-pp"
+                  min={0}
+                  max={50}
+                  step={0.5}
+                  value={antiDriftPp}
+                  onChange={(e) => setAntiDriftPp(Math.max(0, Number(e.target.value) || 0))}
+                />
+                <span>pp</span>
+              </>
+            )}
+          </label>
+        </div>
+      }
+    >
+      {error && <div className="alerta error">{tm(error)}</div>}
+      {!datos && !error && <Cargando texto="Simulando tu historial con señales causales en USD…" />}
+      {datos && (
+        <>
+          <Avisos avisos={datos.advertencias} titulo={t("{n} aclaración(es) sobre la simulación", { n: datos.advertencias.length })} />
+          <div className="mini-kpis cuatro" style={{ marginTop: 10 }}>
+            <MiniKpi
+              etq="Smart Tilt (final)"
+              val={usd(datos.smart.valor_final_usd, 0)}
+              fuerte={(datos.ventaja_usd ?? 0) >= 0}
+              tooltip={t("Ganancia {g} ({p}) · TWR {tw}", {
+                g: usd(datos.smart.ganancia_usd, 0),
+                p: pct(datos.smart.ganancia_pct, 1, true),
+                tw: pct(datos.smart.twr_total, 1, true),
+              })}
+            />
+            <MiniKpi
+              etq="DCA Fijo (final)"
+              val={usd(datos.fijo.valor_final_usd, 0)}
+              tooltip={t("Ganancia {g} ({p}) · TWR {tw}", {
+                g: usd(datos.fijo.ganancia_usd, 0),
+                p: pct(datos.fijo.ganancia_pct, 1, true),
+                tw: pct(datos.fijo.twr_total, 1, true),
+              })}
+            />
+            <MiniKpi
+              etq="Ventaja Smart Tilt"
+              val={`${(datos.ventaja_usd ?? 0) >= 0 ? "+" : ""}${usd(datos.ventaja_usd, 0)}`}
+              fuerte={(datos.ventaja_usd ?? 0) > 0}
+              tooltip={t("Diferencia relativa sobre DCA Fijo: {p}", { p: pct(datos.ventaja_pct, 2, true) })}
+            />
+            <MiniKpi
+              etq="TIR anual (Smart vs. Fijo)"
+              val={`${pct(datos.smart.tir_anual, 1)} vs. ${pct(datos.fijo.tir_anual, 1)}`}
+              tooltip={t("Max drawdown: Smart {s} vs. Fijo {f}", {
+                s: pct(datos.smart.max_drawdown, 1),
+                f: pct(datos.fijo.max_drawdown, 1),
+              })}
+            />
+          </div>
+
+          {opcion && <Grafico alto={330} opcion={opcion} />}
+
+          <h3>{t("Costo promedio por activo (USD)")}</h3>
+          <Tabla columnas={colsActivo} filas={datos.por_activo} clave={(a) => a.ticker} ordenInicial={{ id: "as", asc: false }} />
+
+          {datos.eventos.length > 0 && (
+            <details className="detalle">
+              <summary>{t("Ver {n} eventos de aporte simulados", { n: datos.eventos.length })}</summary>
+              <div className="tabla-wrap">
+                <table className="tabla">
+                  <thead>
+                    <tr>
+                      <th>{t("Fecha")}</th>
+                      <th className="der">{t("Aporte USD")}</th>
+                      <th className="der">{t("Reasignado por tilt")}</th>
+                      <th>{t("Señales activas")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {datos.eventos.map((e) => (
+                      <tr key={e.fecha}>
+                        <td>{fecha(e.fecha)}</td>
+                        <td className="der">{usd(e.aporte_usd, 0)}</td>
+                        <td className="der">{usd(e.reasignado_usd, 0)}</td>
+                        <td>{e.zonas}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          )}
+        </>
+      )}
     </Card>
   );
 }

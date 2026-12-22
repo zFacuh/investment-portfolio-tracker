@@ -1,6 +1,6 @@
 [package]
 name = "investment-portfolio-tracker"
-version = "0.6.0"
+version = "0.7.0"
 description = "Investment Portfolio Tracker - desktop app"
 edition = "2021"
 

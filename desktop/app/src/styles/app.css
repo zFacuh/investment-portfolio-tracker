@@ -211,6 +211,7 @@ h3 { font-size: 12.5px; font-weight: 600; margin: 18px 0 10px; color: var(--mute
 /* ================================================================ KPIs */
 .kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: calc(var(--gap) * .75); }
 @media (max-width: 1000px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
+.kpis.tres { grid-template-columns: repeat(3, 1fr); }
 .kpi { display: flex; flex-direction: column; gap: 6px; padding: 16px 18px; cursor: default; }
 .kpi-etq { font-size: 12.5px; color: var(--muted); text-transform: var(--label-transform); letter-spacing: var(--label-tracking); }
 .kpi-val { font-size: var(--fs-kpi); font-weight: 650; letter-spacing: -.025em; font-family: var(--font-num); line-height: 1.1; white-space: nowrap; font-variant-numeric: proportional-nums; }
@@ -307,6 +308,12 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 6px 0 0;
 .badge.muted { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--faint); }
 .badge.venta { background: color-mix(in srgb, var(--neg) 15%, transparent); color: var(--neg); }
 .badge.compra { background: color-mix(in srgb, var(--pos) 15%, transparent); color: var(--pos); }
+.badge.zona-ganga { background: color-mix(in srgb, var(--pos) 22%, transparent); color: var(--pos); }
+.badge.zona-descuento { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+.badge.zona-neutral { background: color-mix(in srgb, var(--text) 7%, transparent); color: var(--muted); }
+.badge.zona-caliente { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.badge.zona-euforia { background: color-mix(in srgb, var(--neg) 18%, transparent); color: var(--neg); }
+.badge.zona-core { background: color-mix(in srgb, var(--cat-core) 15%, transparent); color: var(--cat-core); }
 
 .tk { display: inline-flex; align-items: center; gap: 8px; font-weight: 550; }
 .tk i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; flex: none; }

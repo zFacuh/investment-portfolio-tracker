@@ -72,6 +72,34 @@ def resumenes(curva, fac: Dict[str, Optional[pd.Series]]) -> Dict[str, ResumenRe
     return out
 
 
+def resultado_vs_aportado(r: ResumenRendimiento) -> dict:
+    """Ganancia contra lo aportado y peor brecha historica, en la unidad de `r`."""
+    aportado = r.flujos.cumsum()
+    valido = aportado > 1e-9
+    brecha = (r.valor[valido] / aportado[valido] - 1) * 100
+    return {
+        "ganancia": _n(r.ganancia),
+        "ganancia_pct": _n(r.ganancia / r.aportado_neto * 100) if r.aportado_neto > 1e-9 else None,
+        "aportado": _n(r.aportado_neto),
+        "tir_anual": _n(r.tir_anual),
+        "brecha_pct": _n(brecha.min()) if not brecha.empty else None,
+        "brecha_fecha": brecha.idxmin().strftime("%Y-%m-%d") if not brecha.empty else None,
+    }
+
+
+def curva_en_usd(curva, ccl_hist: Optional[pd.Series]) -> Optional[dict]:
+    """Curva del Panel en dolares. El capital suma cada aporte al CCL de SU dia."""
+    fac = factores(ccl_hist, None, curva.valor_ars.index).get("usd")
+    if fac is None:
+        return None
+    r = resumen_rendimiento(curva.valor_ars, curva.capital_invertido_ars, factor=fac, unidad="usd")
+    return {
+        "valor": [_n(x) for x in r.valor.values],
+        "capital": [_n(x) for x in r.flujos.cumsum().values],
+        "benchmarks": {l: [_n(x) for x in (s / fac).values] for l, s in (curva.valores_benchmark or {}).items()},
+    }
+
+
 def _resumen_json(u: str, r: ResumenRendimiento) -> dict:
     return {
         "unidad": u,

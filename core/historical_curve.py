@@ -589,8 +589,7 @@ def _descargar_precios_ba(tickers: List[str], fecha_inicio) -> Tuple[pd.DataFram
 # ---------------------------------------------------------------------------
 # 2b. Saneamiento de precios de yfinance (v10.0)
 # ---------------------------------------------------------------------------
-# Simbolo del subyacente en EE.UU. cuando no coincide con el ticker del CEDEAR.
-SUBYACENTE_US = {"BRKB": "BRK-B", "BRKA": "BRK-A"}
+from core.subyacentes import SUBYACENTE_ESPECIAL as SUBYACENTE_US  # noqa: E402
 
 
 def _precio_en_fechas(serie: pd.Series, fechas: pd.Series, max_dias: int = 5) -> pd.Series:

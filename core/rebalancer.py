@@ -160,7 +160,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 import pandas as pd
 
@@ -433,11 +433,73 @@ def _resolver_ejecucion(ticker: str, fila: pd.Series, config: dict) -> dict:
     }
 
 
+def _costo_nominales(nominales: float, precio_ars: float, comision_pct: float) -> float:
+    neto = round(nominales * precio_ars, 2)
+    com = round(neto * comision_pct / 100.0, 2) if comision_pct > 0 else 0.0
+    return round(neto + com, 2)
+
+
+def reasignar_vuelto_enteros(
+    precios_ars: Dict[str, float],
+    comision_pct_por_ticker: Dict[str, float],
+    nominales_actuales: Dict[str, float],
+    objetivo_ars_por_ticker: Dict[str, float],
+    prioridad_por_ticker: Dict[str, float],
+    monto_total_disponible: float,
+) -> Dict[str, float]:
+    """
+    Segunda pasada greedy sobre el vuelto dejado por `math.floor`: compra
+    nominales enteros adicionales mientras quepan en `monto_total_disponible`,
+    priorizando primero cubrir la brecha respecto de la asignacion teorica y
+    luego la prioridad (deficit o score) de cada activo elegible.
+    """
+    nominales = {t: float(v) for t, v in nominales_actuales.items()}
+    costos = {
+        t: _costo_nominales(nominales[t], precios_ars[t], comision_pct_por_ticker.get(t, 0.0))
+        if precios_ars.get(t) and precios_ars[t] > 0
+        else 0.0
+        for t in nominales
+    }
+    vuelto_restante = round(float(monto_total_disponible) - sum(costos.values()), 2)
+
+    while vuelto_restante > 0:
+        mejor_ticker = None
+        mejor_clave = None
+        mejor_nuevo_costo = 0.0
+        for t, prio in prioridad_por_ticker.items():
+            if prio <= 0:
+                continue
+            px = precios_ars.get(t)
+            if not px or pd.isna(px) or px <= 0:
+                continue
+            com_pct = comision_pct_por_ticker.get(t, 0.0)
+            nuevo_costo = _costo_nominales(nominales[t] + 1.0, px, com_pct)
+            delta = round(nuevo_costo - costos[t], 2)
+            if delta <= 0 or delta > vuelto_restante + 1e-9:
+                continue
+            brecha = round(objetivo_ars_por_ticker.get(t, 0.0) - costos[t], 2)
+            clave = (brecha > 0, brecha, float(prio), -delta)
+            if mejor_clave is None or clave > mejor_clave:
+                mejor_clave = clave
+                mejor_ticker = t
+                mejor_nuevo_costo = nuevo_costo
+
+        if mejor_ticker is None:
+            break
+        delta_elegido = round(mejor_nuevo_costo - costos[mejor_ticker], 2)
+        nominales[mejor_ticker] += 1.0
+        costos[mejor_ticker] = mejor_nuevo_costo
+        vuelto_restante = round(vuelto_restante - delta_elegido, 2)
+
+    return nominales
+
+
 def calcular_rebalanceo(
     holdings_df: pd.DataFrame,
     config: dict,
     monto_x: float,
     dolar_ccl: Optional[float] = None,
+    reasignar_vuelto: bool = False,
 ) -> ResultadoRebalanceo:
     """
     Calcula las ordenes de compra de DCA para distribuir `monto_x`
@@ -558,6 +620,34 @@ def calcular_rebalanceo(
         return float(math.floor(cantidad_exacta))
 
     tabla["Nominales a Comprar"] = tabla.apply(_nominales, axis=1)
+
+    if reasignar_vuelto:
+        precios_map = {
+            r["Ticker"]: float(r["Precio ARS"])
+            for _, r in tabla.iterrows()
+            if pd.notna(r["Precio ARS"]) and r["Precio ARS"] > 0
+        }
+        com_map = {
+            r["Ticker"]: (COMISION_PCT_APROX if _aplica_comision_cocos(r["Ticker"], config) else 0.0)
+            for _, r in tabla.iterrows()
+        }
+        nom_map = {r["Ticker"]: float(r["Nominales a Comprar"]) for _, r in tabla.iterrows()}
+        obj_map = {r["Ticker"]: float(r["Asignacion ARS"]) for _, r in tabla.iterrows()}
+        prio_map = {
+            r["Ticker"]: max(float(r["Deficit ARS"]), 0.0)
+            for _, r in tabla.iterrows()
+            if r["Asignacion ARS"] > 0
+        }
+        nuevos_nom = reasignar_vuelto_enteros(
+            precios_ars=precios_map,
+            comision_pct_por_ticker=com_map,
+            nominales_actuales=nom_map,
+            objetivo_ars_por_ticker=obj_map,
+            prioridad_por_ticker=prio_map,
+            monto_total_disponible=monto_x,
+        )
+        tabla["Nominales a Comprar"] = tabla["Ticker"].map(nuevos_nom).astype(float)
+
     tabla["Monto a Invertir ARS"] = (tabla["Nominales a Comprar"] * tabla["Precio ARS"]).round(2)
     tabla["Comision Estimada ARS"] = tabla.apply(
         lambda row: round(row["Monto a Invertir ARS"] * COMISION_PCT_APROX / 100, 2)
@@ -599,7 +689,11 @@ def calcular_rebalanceo(
     monto_total_asignado = float(tabla["Monto a Invertir ARS"].sum())
     comision_total_estimada = round(float(tabla["Comision Estimada ARS"].sum()), 2)
     costo_total_estimado = round(monto_total_asignado + comision_total_estimada, 2)
-    vuelto_total = round(float(tabla["Vuelto ARS"].sum()), 2)
+    vuelto_total = (
+        round(max(monto_x - costo_total_estimado, 0.0), 2)
+        if reasignar_vuelto
+        else round(float(tabla["Vuelto ARS"].sum()), 2)
+    )
 
     return ResultadoRebalanceo(
         ordenes=tabla,

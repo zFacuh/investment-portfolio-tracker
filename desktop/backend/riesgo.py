@@ -221,6 +221,7 @@ def objetivo(analitica) -> dict:
     vol = analitica.volatilidad_anualizada
     dd = analitica.max_drawdown.reindex(vol.index)
     return {
+        "moneda": getattr(analitica, "moneda", "ars"),
         "volatilidad": _n(analitica.volatilidad_portafolio),
         "max_drawdown": _n(analitica.max_drawdown_portafolio),
         "advertencias": list(analitica.advertencias),

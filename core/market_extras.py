@@ -31,12 +31,9 @@ from core.market_data import (
 )
 
 from core.rutas import CACHE_DIR  # noqa: E402
+from core.subyacentes import SUBYACENTE_ESPECIAL  # noqa: E402
 CACHE_PERFILES = CACHE_DIR / "perfil_activos.json"
 TTL_PERFIL_SEG = 30 * 24 * 3600  # sector/pais casi no cambian: 30 dias
-
-# Simbolo de yfinance del SUBYACENTE (mercado de origen) cuando no es igual
-# al ticker del CEDEAR. Solo afecta sector/pais (no precios).
-SUBYACENTE_ESPECIAL = {"BRKB": "BRK-B", "BRKA": "BRK-A"}
 
 
 # ===========================================================================

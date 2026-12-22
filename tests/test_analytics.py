@@ -116,3 +116,29 @@ def test_proxy_al_subyacente_incluye_cedear_recien_listado(monkeypatch):
     assert "NUEVO" not in tickers_sin_datos
     assert mapa_yf["NUEVO"] == "NUEVO"  # ya NO es "NUEVO.BA" -- se sustituyo por el subyacente
     assert len(precios) >= analytics.MIN_DIAS_HISTORICO_ANALITICA
+
+
+def test_calcular_analitica_riesgo_en_usd_puro(monkeypatch):
+    fechas = pd.bdate_range("2025-06-01", periods=100)
+    s_spy = _serie_con_variacion(fechas, 1)
+    s_qqq = _serie_con_variacion(fechas, 2)
+    ohlcv = {
+        "SPY": pd.DataFrame({"Open": s_spy, "High": s_spy, "Low": s_spy, "Close": s_spy, "Volume": 1000.0}, index=fechas),
+        "QQQ": pd.DataFrame({"Open": s_qqq, "High": s_qqq, "Low": s_qqq, "Close": s_qqq, "Volume": 1000.0}, index=fechas),
+    }
+    monkeypatch.setattr(analytics, "descargar_ohlcv_usd", lambda simbolos, periodo="18mo": (ohlcv, []))
+
+    config = {
+        "categorias": {"Core": {"objetivo_pct": 100.0}},
+        "activos": {
+            "SPY": {"categoria": "Core", "objetivo_pct_categoria": 60.0, "fuente_datos": "yfinance", "ticker_yfinance": "SPY.BA"},
+            "QQQ": {"categoria": "Core", "objetivo_pct_categoria": 40.0, "fuente_datos": "yfinance", "ticker_yfinance": "QQQ.BA"},
+        },
+    }
+    res = analytics.calcular_analitica_riesgo(config, moneda="usd")
+    assert res.moneda == "usd"
+    assert set(res.tickers_incluidos) == {"SPY", "QQQ"}
+    assert res.volatilidad_portafolio is not None and res.volatilidad_portafolio > 0
+    assert res.max_drawdown_portafolio is not None and res.max_drawdown_portafolio <= 0
+    # En modo USD explicito no debe emitirse advertencia de "proxy al subyacente"
+    assert not any("proxy" in a.lower() for a in res.advertencias)

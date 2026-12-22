@@ -1,9 +1,12 @@
 /* Pestana Configuracion (solo tokens). */
 
 .cfg-grid { display: grid; gap: 8px; align-items: center; padding: 4px 0; }
+.cfg-scroll { overflow-x: auto; }
 .cfg-cat { grid-template-columns: minmax(140px, 1fr) 110px minmax(160px, 2fr) 34px; }
-.cfg-act { grid-template-columns: 88px minmax(120px, 1.4fr) 130px 96px 70px 120px 96px 34px; }
+.cfg-act { grid-template-columns: 78px minmax(110px, 1.2fr) 116px 88px 64px 104px 108px 88px 80px 34px; min-width: 960px; }
 .cfg-man { grid-template-columns: minmax(120px, 1fr) 140px minmax(160px, 1.4fr) 120px; }
+.cfg-smart-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 12px 16px; margin-top: 8px; }
+.cfg-smart-checks { display: flex; flex-wrap: wrap; gap: 14px 20px; margin-top: 14px; align-items: center; }
 .cfg-head { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--faint); padding-bottom: 6px; border-bottom: var(--border-width) solid var(--border); margin-bottom: 4px; }
 
 .input {

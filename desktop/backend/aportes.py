@@ -12,6 +12,7 @@ from typing import Any, Optional
 
 import pandas as pd
 
+from core.backtest_dca import BacktestError, simular_backtest_smart_dca
 from core.macro_data import ccl_diario
 from core.performance import (
     TIPO_RENTA,
@@ -124,4 +125,83 @@ def compras(movimientos: pd.DataFrame, curva, ccl_hist: Optional[pd.Series], tic
             for _, f in ops.iterrows()
         ],
         "timing": timing,
+    }
+
+
+def _serializar_resumen_bt(r) -> dict:
+    return {
+        "nombre": r.nombre,
+        "valor_final_usd": _n(r.valor_final_usd),
+        "capital_aportado_usd": _n(r.capital_aportado_usd),
+        "ganancia_usd": _n(r.ganancia_usd),
+        "ganancia_pct": _n(r.ganancia_pct),
+        "twr_total": _n(r.twr_total),
+        "twr_anual": _n(r.twr_anual),
+        "tir_anual": _n(r.tir_anual),
+        "max_drawdown": _n(r.max_drawdown),
+    }
+
+
+def backtest_smart(
+    movimientos: pd.DataFrame,
+    config: dict,
+    ccl_hist: Optional[pd.Series],
+    curva,
+    usar_divergencia: Optional[bool] = None,
+    anti_drift: Optional[bool] = None,
+    anti_drift_pp: Optional[float] = None,
+) -> dict:
+    if ccl_hist is None or ccl_hist.empty:
+        raise BacktestError("Hace falta el dólar CCL histórico para simular el backtest en dólares.")
+
+    curva_real_usd = None
+    if curva is not None and getattr(curva, "valor_ars", None) is not None and len(curva.valor_ars):
+        curva_real_usd = curva.valor_ars / ccl_diario(ccl_hist, curva.valor_ars.index)
+
+    res = simular_backtest_smart_dca(
+        movimientos=movimientos,
+        config=config,
+        ccl_hist=ccl_hist,
+        curva_real_usd=curva_real_usd,
+        usar_divergencia=usar_divergencia,
+        anti_drift=anti_drift,
+        anti_drift_pp=anti_drift_pp,
+    )
+    return {
+        "fechas": res.fechas,
+        "capital_usd": [_n(x) for x in res.capital_usd],
+        "valor_fijo_usd": [_n(x) for x in res.valor_fijo_usd],
+        "valor_smart_usd": [_n(x) for x in res.valor_smart_usd],
+        "valor_real_usd": ([_n(x) for x in res.valor_real_usd] if res.valor_real_usd is not None else None),
+        "fijo": _serializar_resumen_bt(res.fijo),
+        "smart": _serializar_resumen_bt(res.smart),
+        "ventaja_usd": _n(res.ventaja_usd),
+        "ventaja_pct": _n(res.ventaja_pct),
+        "por_activo": [
+            {
+                **row,
+                "peso_obj_pct": _n(row.get("peso_obj_pct")),
+                "precio_prom_fijo": _n(row.get("precio_prom_fijo")),
+                "precio_prom_smart": _n(row.get("precio_prom_smart")),
+                "mejora_costo_pct": _n(row.get("mejora_costo_pct")),
+                "aportado_fijo_usd": _n(row.get("aportado_fijo_usd")),
+                "aportado_smart_usd": _n(row.get("aportado_smart_usd")),
+                "unidades_fijo": _n(row.get("unidades_fijo")),
+                "unidades_smart": _n(row.get("unidades_smart")),
+            }
+            for row in res.por_activo
+        ],
+        "eventos": [
+            {
+                "fecha": e["fecha"],
+                "aporte_usd": _n(e.get("aporte_usd")),
+                "reasignado_usd": _n(e.get("reasignado_usd")),
+                "zonas": e["zonas"],
+            }
+            for e in res.eventos
+        ],
+        "usar_divergencia": res.usar_divergencia,
+        "anti_drift": res.anti_drift,
+        "anti_drift_pp": _n(res.anti_drift_pp),
+        "advertencias": res.advertencias,
     }

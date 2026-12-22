@@ -32,6 +32,7 @@ import yfinance as yf
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 from core.rutas import CACHE_DIR as _CACHE  # noqa: E402
+from core.subyacentes import resolver_subyacente_usd  # noqa: E402
 
 CACHE_DIR = _CACHE / "stress"
 
@@ -46,15 +47,10 @@ HISTORIA_DESDE = "2007-01-01"
 HISTORIA_HASTA = "2023-02-01"  # alcanza para todos los escenarios: la cache no necesita refrescarse
 PROXY_DEFAULT = "QQQ"
 
-# CEDEAR / accion local -> simbolo en EE.UU. cuando no es el mismo ticker.
-# None = sin equivalente con historia (se usa el proxy).
-SIMBOLO_US_ESPECIAL: Dict[str, Optional[str]] = {
-    "BRKB": "BRK-B",
-    "BRKA": "BRK-A",
-    "IBIT": "BTC-USD",  # IBIT nacio en 2024: su historia "real" es la de bitcoin
-    "YPFD": "YPF",
-    "PAMP": "PAM",
-    "GGAL": "GGAL",
+# Overrides historicos para escenarios 2007-2023: IBIT nacio en 2024 (su
+# historia real es BTC-USD) y SPCX no tenia cotizacion publica en esas fechas.
+_STRESS_OVERRIDES: Dict[str, Optional[str]] = {
+    "IBIT": "BTC-USD",
     "SPCX": None,
     "CASH": None,
 }
@@ -62,13 +58,7 @@ SIMBOLO_US_ESPECIAL: Dict[str, Optional[str]] = {
 
 def simbolo_us(ticker: str, config: Optional[dict] = None) -> Optional[str]:
     """Simbolo en EE.UU. con historia larga para un ticker interno."""
-    t = str(ticker).strip().upper()
-    if t in SIMBOLO_US_ESPECIAL:
-        return SIMBOLO_US_ESPECIAL[t]
-    tyf = str(((config or {}).get("activos", {}).get(t, {}) or {}).get("ticker_yfinance") or "")
-    if tyf.upper().endswith(".BA"):
-        return tyf[:-3].upper()
-    return t
+    return resolver_subyacente_usd(ticker, config, overrides=_STRESS_OVERRIDES)
 
 
 def _ruta_cache(simbolo: str, cache_dir: Path) -> Path:
